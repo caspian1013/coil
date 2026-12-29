@@ -40,6 +40,7 @@ export function AssistantSelectionToolbar({
   isWorking,
   threadRef,
   onCite,
+  onSaveToFatiao,
   getShortcutContext,
   onAskInSideChat,
   readFromHere,
@@ -48,6 +49,8 @@ export function AssistantSelectionToolbar({
   isWorking: boolean;
   threadRef: ScopedThreadRef;
   onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
+  /** Saves the selected assistant text as a Fatiao card. */
+  onSaveToFatiao?: (citation: AssistantCitation) => void;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
   onAskInSideChat?: (citation: AssistantCitation) => boolean;
@@ -246,6 +249,12 @@ export function AssistantSelectionToolbar({
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
+  const saveToFatiao = () => {
+    if (tooLong || !onSaveToFatiao) return;
+    onSaveToFatiao(selection.citation);
+    view.getSelection()?.removeAllRanges();
+    dismiss();
+  };
   const { messageId } = selection.citation;
   const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
@@ -254,13 +263,14 @@ export function AssistantSelectionToolbar({
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  if (!onCite && !onAskInSideChat && !readable) return null;
+  if (!onCite && !onSaveToFatiao && !onAskInSideChat && !readable) return null;
   return createPortal(
     <AssistantSelectionMenu
       ref={toolbarRef}
       citeButtonRef={citeButtonRef}
       tooLong={tooLong}
       onCite={onCite && cite}
+      onSaveToFatiao={onSaveToFatiao && saveToFatiao}
       onAskInSideChat={onAskInSideChat && askInSideChat}
       onRead={readable ? read : undefined}
       dismiss={dismiss}

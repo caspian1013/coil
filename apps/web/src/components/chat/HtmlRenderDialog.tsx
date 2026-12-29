@@ -18,6 +18,7 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 export function HtmlRenderDialog(props: {
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onSaveToFatiao?: ((text: string) => void) | undefined;
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
@@ -77,6 +78,7 @@ export function HtmlRenderDialog(props: {
                   onContentHeight={(height) => setContentHeight(height)}
                   {...(props.onComplete ? { onComplete: props.onComplete } : {})}
                   onCite={props.onCite}
+                  onSaveToFatiao={props.onSaveToFatiao}
                   onAskInSideChat={props.onAskInSideChat}
                   onSelectionHandled={props.onClose}
                   onUnhandledEscape={props.onClose}

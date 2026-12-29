@@ -54,6 +54,7 @@ export interface TimelineRowSharedState {
     | ((requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => Promise<unknown>)
     | undefined;
   onCiteAssistantText: ((citation: AssistantCitation) => boolean) | undefined;
+  onSaveAssistantTextToFatiao?: ((citation: AssistantCitation) => void) | undefined;
   onAskAssistantTextInSideChat: ((citation: AssistantCitation) => boolean) | undefined;
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply", as in the guest view. */

@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
+import { MessagesSquareIcon, OrbitIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { Button } from "../ui/button";
 import { use, type ComponentPropsWithRef, type MouseEventHandler, type Ref } from "react";
 import { HiddenThreadContext } from "./backgroundThread";
@@ -12,6 +12,7 @@ export function AssistantSelectionMenu({
   citeButtonRef,
   tooLong,
   onCite,
+  onSaveToFatiao,
   onAskInSideChat,
   onRead,
   dismiss,
@@ -19,6 +20,7 @@ export function AssistantSelectionMenu({
   citeButtonRef?: Ref<HTMLButtonElement>;
   tooLong: boolean;
   onCite: MouseEventHandler<HTMLButtonElement> | undefined;
+  onSaveToFatiao?: (() => void) | undefined;
   onAskInSideChat: (() => void) | undefined;
   onRead?: (() => void) | undefined;
   dismiss: () => void;
@@ -58,6 +60,19 @@ export function AssistantSelectionMenu({
           {tooLong
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+        </Button>
+      ) : null}
+      {onSaveToFatiao ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={tooLong}
+          aria-label={tooLong ? gt`内容过长，无法记到发条` : gt`记到发条`}
+          onClick={onSaveToFatiao}
+        >
+          <OrbitIcon aria-hidden="true" />
+          {tooLong ? gt`请缩短选区` : gt`记到发条`}
         </Button>
       ) : null}
       {onAskInSideChat ? (

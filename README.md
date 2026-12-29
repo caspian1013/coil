@@ -1,3 +1,13 @@
+# 发条 · Fatiao
+
+在 T3 Code 里随手记录想法、安排 Agent 任务、跟进执行和人工验收。当前为开发版，Web 自定义前端的看板入口是 `/spring`。
+
+项目基于 [T3 Code v0.1.18](https://github.com/pingdotgg/t3code/tree/v0.1.18) 的源码快照，保留上游 MIT 许可。此仓库省略了上游的参考仓库目录和 GitHub Actions 工作流。该项目由个人独立维护。
+
+使用 Node.js 26.15.1、pnpm 12.26.0 和 Vite+。在仓库根目录执行 `vp i` 安装依赖，执行 `vp run dev:web` 启动前端，或在 `apps/web` 目录执行 `vp build` 构建。加载方式见 [自定义前端指南](docs/user/custom-frontends.md)。
+
+## 上游项目说明
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

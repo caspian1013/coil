@@ -56,6 +56,7 @@ function ExpandedHtmlRender(
 export function HtmlRenderFrame(props: {
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onSaveToFatiao?: ((text: string) => void) | undefined;
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
@@ -114,6 +115,7 @@ export function HtmlRenderFrame(props: {
             threadRef={props.threadRef}
             onAskInSideChat={props.onAskInSideChat}
             onCite={props.onCite}
+            onSaveToFatiao={props.onSaveToFatiao}
             className="block size-full"
             containScroll
             awaitingHeight={knownHeight === undefined}
@@ -169,6 +171,7 @@ export function HtmlRenderFrame(props: {
               threadRef={props.threadRef}
               onAskInSideChat={props.onAskInSideChat}
               onCite={props.onCite}
+              onSaveToFatiao={props.onSaveToFatiao}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}

@@ -372,6 +372,7 @@ export function HtmlRenderDocument(props: {
   readonly onSelectionHandled?: () => void;
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
   readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onSaveToFatiao?: ((text: string) => void) | undefined;
   readonly src: string;
   readonly title: string;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
@@ -407,6 +408,14 @@ export function HtmlRenderDocument(props: {
       setSelection(null);
       props.onSelectionHandled?.();
     });
+  const saveToFatiaoAction =
+    props.onSaveToFatiao && selection
+      ? () => {
+          props.onSaveToFatiao?.(selection.text);
+          setSelection(null);
+          props.onSelectionHandled?.();
+        }
+      : undefined;
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
@@ -526,7 +535,7 @@ export function HtmlRenderDocument(props: {
       return;
     }
     const active = frame.ownerDocument.activeElement;
-    if (props.onCite || props.onAskInSideChat) {
+    if (props.onCite || props.onAskInSideChat || props.onSaveToFatiao) {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
         if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
@@ -613,7 +622,7 @@ export function HtmlRenderDocument(props: {
         className={cn("border-0 scheme-light", reveal, props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
-      {(props.onCite || props.onAskInSideChat) && selection ? (
+      {(props.onCite || props.onAskInSideChat || props.onSaveToFatiao) && selection ? (
         <AssistantSelectionMenu
           ref={(menu) => {
             menuRef.current = menu;
@@ -671,6 +680,7 @@ export function HtmlRenderDocument(props: {
           }}
           tooLong={!!tooLong}
           onCite={selectionAction(props.onCite)}
+          onSaveToFatiao={saveToFatiaoAction}
           onAskInSideChat={selectionAction(props.onAskInSideChat)}
           dismiss={() => setSelection(null)}
         />

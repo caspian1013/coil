@@ -446,6 +446,11 @@ export function HtmlRenderTimelineRow({
     threadRef && action
       ? (text: string) => action(htmlRenderCitation(threadRef, row.id, text))
       : undefined;
+  const saveToFatiao = ctx.onSaveAssistantTextToFatiao;
+  const saveToFatiaoAction =
+    saveToFatiao && threadRef
+      ? (text: string) => saveToFatiao(htmlRenderCitation(threadRef, row.id, text))
+      : undefined;
 
   if (ctx.renderHtmlRender) {
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
@@ -462,6 +467,7 @@ export function HtmlRenderTimelineRow({
       >
         <HtmlRenderFrame
           onCite={selectionAction(ctx.onCiteAssistantText)}
+          onSaveToFatiao={saveToFatiaoAction}
           onAskInSideChat={selectionAction(ctx.onAskAssistantTextInSideChat)}
           key={row.htmlRender.attachmentId}
           environmentId={ctx.activeThreadEnvironmentId}
