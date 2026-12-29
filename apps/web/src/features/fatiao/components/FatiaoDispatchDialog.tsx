@@ -14,17 +14,24 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type {
+  FatiaoAdoptedPlan,
   FatiaoCard,
   FatiaoIntent,
   FatiaoResolvedTarget,
-  FatiaoTarget,
   FatiaoWorkspacePlan,
 } from "@t3tools/shared/fatiaoStorage";
 import { useGT, T, Var } from "gt-react";
+import { ChevronDownIcon, FileTextIcon, PlayIcon, SearchIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+
 import { Alert, AlertDescription } from "../../../components/ui/alert";
 import { Button } from "../../../components/ui/button";
 import { Checkbox } from "../../../components/ui/checkbox";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/ui/collapsible";
 import {
   Dialog,
   DialogDescription,
@@ -42,25 +49,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../../components/ui/select";
+import { Switch } from "../../../components/ui/switch";
 import { Textarea } from "../../../components/ui/textarea";
-import { useEnvironmentQuery } from "../../../state/query";
-import { vcsEnvironment } from "../../../state/vcs";
-import { useEnvironmentProviders, useEnvironments } from "../../../state/environments";
-import { useProjects, useServerConfigs, useThreadShell } from "../../../state/entities";
-import { useEnvironmentScope } from "../../../state/session";
-import { environmentThreadShells } from "../../../state/threads";
+import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
 import { useNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../../../hooks/useWorktreeRepositoryChoices";
-import { useWorktreeBaseBranch } from "../../../worktreeRepositoryChoiceStore";
+import { cn } from "../../../lib/utils";
 import {
   getDefaultProviderInstanceModel,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
   type ProviderInstanceEntry,
 } from "../../../providerInstances";
-import { useFatiaoStore } from "../store";
+import { useEnvironmentProviders, useEnvironments } from "../../../state/environments";
+import { useProjects, useServerConfigs, useThreadShell } from "../../../state/entities";
+import { useEnvironmentQuery } from "../../../state/query";
+import { useEnvironmentScope } from "../../../state/session";
+import { environmentThreadShells } from "../../../state/threads";
+import { vcsEnvironment } from "../../../state/vcs";
+import { textDirection } from "../../../textDirection";
+import { useWorktreeBaseBranch } from "../../../worktreeRepositoryChoiceStore";
 import { buildDefaultDispatchPrompt } from "../prompt";
-import type { FatiaoDispatchCardInput, FatiaoDispatchResult } from "../store";
+import { fatiaoProjectColorClass } from "../projectOptions";
+import { useFatiaoStore, type FatiaoDispatchCardInput, type FatiaoDispatchResult } from "../store";
 
 const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
   "approval-required",
@@ -69,9 +80,26 @@ const RUNTIME_MODES: ReadonlyArray<RuntimeMode> = [
   "full-access",
 ];
 
-const PREFILL_FAILED = "未能创建预填草稿";
-const DISPATCH_FAILED = "派发失败";
-const INVALID_PREFILL_INPUT = "请先选择有效的机器、项目和发送内容";
+function projectTargetKey(environmentId: string, projectId: string): string {
+  return JSON.stringify([environmentId, projectId]);
+}
+
+function parseProjectTargetKey(
+  key: string,
+): { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null {
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
+      return null;
+    }
+    return {
+      environmentId: parsed[0] as EnvironmentId,
+      projectId: parsed[1] as ProjectId,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function runtimeModeLabel(mode: RuntimeMode): ReactNode {
   switch (mode) {
@@ -86,29 +114,23 @@ function runtimeModeLabel(mode: RuntimeMode): ReactNode {
   }
 }
 
-function intentLabel(intent: FatiaoIntent): ReactNode {
-  switch (intent) {
-    case "research":
-      return <T>先调研</T>;
-    case "plan":
-      return <T>做方案</T>;
-    case "implement":
-      return <T>直接实现</T>;
+function runtimeModeSummary(mode: RuntimeMode, gt: ReturnType<typeof useGT>): string {
+  switch (mode) {
+    case "approval-required":
+      return gt`每步需审批`;
+    case "auto-accept-edits":
+      return gt`自动接受编辑`;
+    case "auto":
+      return gt`自动`;
+    case "full-access":
+      return gt`完全访问`;
   }
 }
 
-function isResolvedTargetShape(target: FatiaoTarget | null): target is FatiaoResolvedTarget {
-  return (
-    target !== null &&
-    target.modelSelection !== undefined &&
-    target.runtimeMode !== undefined &&
-    target.interactionMode !== undefined &&
-    typeof target.projectTitle === "string"
-  );
-}
-
-interface FatiaoDispatchDialogProps {
+export interface FatiaoDispatchDialogProps {
   readonly cardId: string;
+  readonly initialIntent?: FatiaoIntent | undefined;
+  readonly adoptedPlan?: FatiaoAdoptedPlan | null | undefined;
   readonly onClose: () => void;
   readonly onFinished: (result: FatiaoDispatchResult) => void;
 }
@@ -123,43 +145,73 @@ function FatiaoDispatchDialogContent(
   props: FatiaoDispatchDialogProps & { readonly card: FatiaoCard },
 ) {
   const gt = useGT();
-  const { cardId, onClose, onFinished } = props;
-  const card = props.card;
+  const { cardId, onClose, onFinished, card } = props;
+  const adoptedPlan = props.adoptedPlan ?? card.adoptedPlan ?? null;
   const dataConfig = useFatiaoStore((state) => state.config);
   const savedPromptDraft = useFatiaoStore((state) => state.drafts[cardId]?.dispatchPrompt);
   const setDispatchPromptDraft = useFatiaoStore((state) => state.setDispatchPromptDraft);
   const clearDispatchPromptDraft = useFatiaoStore((state) => state.clearDispatchPromptDraft);
   const markPendingDraft = useFatiaoStore((state) => state.markPendingDraft);
+  const saveCardEdits = useFatiaoStore((state) => state.saveCardEdits);
   const handleNewThread = useNewThreadHandler();
   const { environments: environmentList } = useEnvironments();
   const projects = useProjects();
   const serverConfigs = useServerConfigs();
   const providersByEnv = useEnvironmentProviders();
 
-  const initialTarget =
-    card.pendingDispatch?.target ?? (isResolvedTargetShape(card.target) ? card.target : null);
-  const initialProjectTarget = card.target;
-  const localConnected = environmentList.find((env) => env.connection.phase === "connected");
-  const [selectedEnvId, setSelectedEnvId] = useState<EnvironmentId | null>(() => {
-    if (initialTarget !== null) {
-      return environmentList.some((env) => env.environmentId === initialTarget.environmentId)
-        ? initialTarget.environmentId
-        : null;
-    }
-    return localConnected?.environmentId ?? environmentList[0]?.environmentId ?? null;
-  });
-  const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null>(() => {
-    if (initialTarget !== null) return initialTarget.projectId;
-    if (initialProjectTarget !== null) return initialProjectTarget.projectId;
-    return null;
-  });
-  const [intent, setIntent] = useState<FatiaoIntent>(() => card.intent);
-  const [modelOverride, setModelOverride] = useState<ModelSelection | null>(
-    () => initialTarget?.modelSelection ?? null,
+  const connectedEnvironmentIds = new Set(
+    environmentList
+      .filter((environment) => environment.connection.phase === "connected")
+      .map((environment) => environment.environmentId),
   );
-  const [runtimeOverride, setRuntimeOverride] = useState<RuntimeMode | null>(
-    () => initialTarget?.runtimeMode ?? null,
+  const targetProjects = projects.filter(
+    (project) =>
+      project.archivedAt === null &&
+      project.isScratch !== true &&
+      connectedEnvironmentIds.has(project.environmentId) &&
+      !(
+        dataConfig !== null &&
+        project.environmentId === dataConfig.environmentId &&
+        project.id === dataConfig.projectId
+      ),
   );
+  const localConnected = environmentList.find(
+    (environment) => environment.connection.phase === "connected",
+  );
+  const cardProject = card.project ?? null;
+  const cardProjectTarget =
+    cardProject === null
+      ? undefined
+      : targetProjects.find(
+          (project) =>
+            project.environmentId === cardProject.environmentId &&
+            project.id === cardProject.projectId,
+        );
+  const bindingProjectTarget =
+    card.threadBinding === null
+      ? undefined
+      : targetProjects.find(
+          (project) =>
+            project.environmentId === card.threadBinding!.environmentId &&
+            project.id === card.threadBinding!.projectId,
+        );
+  const fallbackTargetProject =
+    cardProjectTarget ??
+    bindingProjectTarget ??
+    targetProjects.find((project) => project.environmentId === localConnected?.environmentId) ??
+    targetProjects[0] ??
+    null;
+
+  const [selectedTargetKey, setSelectedTargetKey] = useState<string | null>(
+    fallbackTargetProject === null
+      ? null
+      : projectTargetKey(fallbackTargetProject.environmentId, fallbackTargetProject.id),
+  );
+  const [intent, setIntent] = useState<FatiaoIntent>(
+    () => props.initialIntent ?? card.intent ?? "research",
+  );
+  const [modelOverride, setModelOverride] = useState<ModelSelection | null>(null);
+  const [runtimeOverride, setRuntimeOverride] = useState<RuntimeMode | null>(null);
   const [workspaceModeOverride, setWorkspaceModeOverride] = useState<"local" | "worktree" | null>(
     null,
   );
@@ -168,50 +220,33 @@ function FatiaoDispatchDialogContent(
   const [chosenRepoPaths, setChosenRepoPaths] = useState<ReadonlyArray<string> | undefined>(
     undefined,
   );
-  const [threadMode, setThreadMode] = useState<"new" | "existing">(() =>
-    card.threadBinding !== null ? "existing" : "new",
-  );
+  const [threadMode, setThreadMode] = useState<"new" | "existing">("new");
   const [selectedSourceRefIds, setSelectedSourceRefIds] = useState<ReadonlyArray<string>>([]);
   const [promptDraft, setPromptDraft] = useState<string | null>(() => savedPromptDraft ?? null);
+  const [acceptanceValue, setAcceptanceValue] = useState(() => card.acceptance);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const selectedEnv = environmentList.find((env) => env.environmentId === selectedEnvId) ?? null;
+  const selectedProject =
+    targetProjects.find(
+      (project) => projectTargetKey(project.environmentId, project.id) === selectedTargetKey,
+    ) ?? null;
+  const selectedEnvId = selectedProject?.environmentId ?? null;
+  const selectedProjectId = selectedProject?.id ?? null;
+  const selectedEnv =
+    environmentList.find((environment) => environment.environmentId === selectedEnvId) ?? null;
   const envConnected = selectedEnv?.connection.phase === "connected";
   const canOperate = useEnvironmentScope(selectedEnvId, AuthOrchestrationOperateScope);
-  const projectList = projects.filter(
-    (project) =>
-      project.environmentId === selectedEnvId &&
-      project.archivedAt === null &&
-      project.isScratch !== true &&
-      !(
-        dataConfig !== null &&
-        project.environmentId === dataConfig.environmentId &&
-        project.id === dataConfig.projectId
-      ),
-  );
-  const selectedProject =
-    projects.find(
-      (project) => project.environmentId === selectedEnvId && project.id === selectedProjectId,
-    ) ?? null;
-  const projectIsDataDir =
-    dataConfig !== null &&
-    selectedProject !== null &&
-    selectedProject.environmentId === dataConfig.environmentId &&
-    selectedProject.id === dataConfig.projectId;
-  const projectValid =
-    selectedProject !== null &&
-    selectedProject.archivedAt === null &&
-    selectedProject.isScratch !== true &&
-    !projectIsDataDir &&
-    selectedProject.environmentId === selectedEnvId;
-
+  const projectValid = selectedProject !== null && selectedEnvId !== null;
   const serverConfig = selectedEnvId === null ? undefined : serverConfigs.get(selectedEnvId);
   const settings = serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS;
   const providers = selectedEnvId === null ? [] : (providersByEnv.get(selectedEnvId) ?? []);
-  const projectSettings = selectedProject
-    ? resolveProjectSettings(settings, selectedProject.id, selectedProject)
-    : resolveProjectSettings(settings, null);
+  const projectSettings = resolveProjectSettings(
+    settings,
+    selectedProject?.id ?? null,
+    selectedProject ?? undefined,
+  );
   const providerEntriesRaw = providerInstanceEntriesFor(
     providers,
     settings,
@@ -279,9 +314,9 @@ function FatiaoDispatchDialogContent(
     workspaceMode === "worktree" && worktreeChoices.choices !== null && repoSelection.needsChoice;
 
   const binding = card.threadBinding;
-  const bindingShell = useThreadShell(
-    binding === null ? null : scopeThreadRef(binding.environmentId, binding.threadId),
-  );
+  const bindingRef =
+    binding === null ? null : scopeThreadRef(binding.environmentId, binding.threadId);
+  const bindingShell = useThreadShell(bindingRef);
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const sameTargetThread =
     binding !== null &&
@@ -311,35 +346,35 @@ function FatiaoDispatchDialogContent(
       : null;
   const effectiveWorkspaceMode = existingWorkspacePlan?.mode ?? workspaceMode;
 
+  const cardForPrompt = { ...card, acceptance: acceptanceValue };
   const effectivePrompt =
     promptDraft ??
     buildDefaultDispatchPrompt({
-      card,
+      card: cardForPrompt,
       intent,
       selectedSourceRefIds,
+      adoptedPlan,
     });
 
   let invalidReason: string | null = null;
-  if (selectedEnvId === null || selectedEnv === null) {
-    invalidReason = "请选择目标机器";
+  if (targetProjects.length === 0) {
+    invalidReason = gt`没有已连接的项目，请先在 T3 中连接机器和项目`;
+  } else if (selectedProject === null || selectedEnvId === null || selectedEnv === null) {
+    invalidReason = gt`请选择执行目标项目`;
   } else if (!envConnected) {
-    invalidReason = "目标机器离线，请重新选择";
+    invalidReason = gt`目标机器离线，请重新选择`;
   } else if (!canOperate) {
-    invalidReason = "当前连接没有派发权限";
-  } else if (selectedProject === null) {
-    invalidReason = "请选择目标项目";
-  } else if (projectIsDataDir) {
-    invalidReason = "专用数据目录不能作为派发目标，请重新选择项目";
+    invalidReason = gt`当前连接没有派发权限`;
   } else if (!projectValid) {
-    invalidReason = "目标项目已不存在或已归档，请重新选择";
+    invalidReason = gt`目标项目已不存在或已归档，请重新选择`;
   } else if (!modelValid) {
-    invalidReason = "当前模型不可用，请重新选择模型";
+    invalidReason = gt`当前模型不可用，请重新选择模型`;
   } else if (existingWorkspacePlan === null && needsWorktreeBase) {
-    invalidReason = "Git 项目必须选择有效基线分支";
+    invalidReason = gt`Git 项目必须选择有效基线分支`;
   } else if (existingWorkspacePlan === null && needsRepoChoice) {
-    invalidReason = "项目仓库较多，请选择要带入独立工作区的仓库";
+    invalidReason = gt`项目仓库较多，请选择要带入独立工作区的仓库`;
   } else if (effectivePrompt.trim().length === 0) {
-    invalidReason = "请填写发送内容";
+    invalidReason = gt`请填写发送内容`;
   }
 
   const resolvedTarget: FatiaoResolvedTarget | null =
@@ -386,52 +421,50 @@ function FatiaoDispatchDialogContent(
             isThreadWorking(shell),
         ).length;
 
-  const originalEnvAvailable =
-    initialTarget === null ||
-    environmentList.some((env) => env.environmentId === initialTarget.environmentId);
-  const originalProjectAvailable =
-    initialTarget === null ||
-    projects.some(
-      (project) =>
-        project.environmentId === initialTarget.environmentId &&
-        project.id === initialTarget.projectId &&
-        project.archivedAt === null &&
-        project.isScratch !== true &&
-        !(
-          dataConfig !== null &&
-          project.environmentId === dataConfig.environmentId &&
-          project.id === dataConfig.projectId
-        ),
-    );
-  const originalModelAvailable = initialTarget?.modelSelection === undefined || modelValid;
-  const reselectNotice = !originalEnvAvailable
-    ? "原目标机器已不存在，请重新选择机器和项目。"
-    : initialTarget !== null &&
-        environmentList.find((env) => env.environmentId === initialTarget.environmentId)?.connection
-          .phase !== "connected"
-      ? "原目标机器当前离线，卡片已保留，请重新选择机器。"
-      : !originalProjectAvailable
-        ? "原目标项目已失效，卡片已保留，请重新选择项目。"
-        : !originalModelAvailable
-          ? "原目标模型不可用，卡片已保留，请重新选择模型。"
-          : null;
+  const ownerTitle =
+    cardProject === null
+      ? gt`未分配`
+      : (projects.find(
+          (project) =>
+            project.environmentId === cardProject.environmentId &&
+            project.id === cardProject.projectId,
+        )?.title ??
+        cardProject.projectTitle ??
+        String(cardProject.projectId));
+  const targetDiffers =
+    selectedProject !== null &&
+    (cardProject === null ||
+      cardProject.environmentId !== selectedProject.environmentId ||
+      cardProject.projectId !== selectedProject.id);
+  const modelSummary =
+    modelOverride === null
+      ? gt`继承项目默认`
+      : `${selectedProviderEntry?.displayName ?? requestedModel?.instanceId ?? ""} / ${
+          selectedModel?.shortName ?? selectedModel?.name ?? requestedModel?.model ?? ""
+        }`;
+  const runtimeSummary = runtimeModeSummary(runtimeMode, gt);
+  const workspaceSummary =
+    existingWorkspacePlan !== null
+      ? existingWorkspacePlan.mode === "worktree"
+        ? gt`继续原线程 Worktree`
+        : gt`继续原线程当前目录`
+      : effectiveWorkspaceMode === "worktree"
+        ? gt`独立 Worktree`
+        : gt`当前目录`;
+  const threadSummary = effectiveThreadMode === "existing" ? gt`继续原线程` : gt`新建线程`;
+  const hasAdvancedOverrides =
+    modelOverride !== null ||
+    runtimeOverride !== null ||
+    workspaceModeOverride !== null ||
+    baseBranchOverride !== undefined ||
+    startFromOriginOverride !== null ||
+    threadMode !== "new";
 
-  const handleEnvChange = (value: string | null) => {
+  const handleTargetChange = (value: string | null) => {
     if (value === null) return;
-    setSelectedEnvId(value as EnvironmentId);
-    setSelectedProjectId(null);
-    setModelOverride(null);
-    setRuntimeOverride(null);
-    setWorkspaceModeOverride(null);
-    setBaseBranchOverride(undefined);
-    setStartFromOriginOverride(null);
-    setChosenRepoPaths(undefined);
-    setThreadMode("new");
-    setErrorMessage(null);
-  };
-  const handleProjectChange = (value: string | null) => {
-    if (value === null) return;
-    setSelectedProjectId(value as ProjectId);
+    const parsed = parseProjectTargetKey(value);
+    if (parsed === null) return;
+    setSelectedTargetKey(projectTargetKey(parsed.environmentId, parsed.projectId));
     setModelOverride(null);
     setRuntimeOverride(null);
     setWorkspaceModeOverride(null);
@@ -453,90 +486,125 @@ function FatiaoDispatchDialogContent(
     if (value === null || selectedProviderEntry === undefined) return;
     setModelOverride({ instanceId: selectedProviderEntry.instanceId, model: value });
   };
+  const resetAdvanced = () => {
+    setModelOverride(null);
+    setRuntimeOverride(null);
+    setWorkspaceModeOverride(null);
+    setBaseBranchOverride(undefined);
+    setStartFromOriginOverride(null);
+    setChosenRepoPaths(undefined);
+    setThreadMode("new");
+  };
 
-  const prefillDraft = async () => {
+  const prefillDraft = () => {
     if (
       selectedEnvId === null ||
       selectedProject === null ||
       !projectValid ||
       effectivePrompt.trim().length === 0
     ) {
-      setErrorMessage(INVALID_PREFILL_INPUT);
+      setErrorMessage(gt`请先选择有效的机器、项目和发送内容`);
       return;
     }
     setBusy(true);
     setErrorMessage(null);
-    try {
-      const opened = await handleNewThread(scopeProjectRef(selectedEnvId, selectedProject.id), {
-        prompt: effectivePrompt,
-        envMode: workspaceMode,
-        branch: workspaceMode === "worktree" ? baseBranch.trim() || null : null,
-        startFromOrigin: workspaceMode === "worktree" ? startFromOrigin : false,
-      });
-      if (opened === null) {
-        setErrorMessage(PREFILL_FAILED);
+    void handleNewThread(scopeProjectRef(selectedEnvId, selectedProject.id), {
+      prompt: effectivePrompt,
+      envMode: workspaceMode,
+      branch: workspaceMode === "worktree" ? baseBranch.trim() || null : null,
+      startFromOrigin: workspaceMode === "worktree" ? startFromOrigin : false,
+    })
+      .then((opened) => {
+        if (opened === null) {
+          setErrorMessage(gt`未能创建预填草稿`);
+          setBusy(false);
+          return;
+        }
+        return markPendingDraft(card.id, {
+          environmentId: selectedEnvId,
+          projectId: selectedProject.id,
+          threadId: opened.threadId,
+          draftId: opened.draftId,
+          prompt: effectivePrompt,
+          createdAt: new Date().toISOString(),
+        }).then((saved) => {
+          setBusy(false);
+          if (!saved.ok) {
+            setErrorMessage(saved.message ?? gt`未能创建预填草稿`);
+            return;
+          }
+          onClose();
+        });
+      })
+      .catch(() => {
         setBusy(false);
-        return;
-      }
-      const saved = await markPendingDraft(card.id, {
-        environmentId: selectedEnvId,
-        projectId: selectedProject.id,
-        threadId: opened.threadId,
-        draftId: opened.draftId,
-        prompt: effectivePrompt,
-        createdAt: new Date().toISOString(),
+        setErrorMessage(gt`未能创建预填草稿`);
       });
-      if (!saved.ok) {
-        setErrorMessage(saved.message ?? PREFILL_FAILED);
-        setBusy(false);
-        return;
-      }
-      setBusy(false);
-      onClose();
-    } catch {
-      setBusy(false);
-      setErrorMessage(PREFILL_FAILED);
-    }
   };
 
-  const confirmDispatch = async () => {
+  const confirmDispatch = () => {
     if (invalidReason !== null || resolvedTarget === null) {
-      setErrorMessage(invalidReason ?? PREFILL_FAILED);
+      setErrorMessage(invalidReason ?? gt`派发失败`);
       return;
     }
     setBusy(true);
     setErrorMessage(null);
-    const input: FatiaoDispatchCardInput = {
-      cardId: card.id,
-      target: resolvedTarget,
-      workspace: dispatchWorkspacePlan,
-      intent,
-      prompt: effectivePrompt.trim(),
-      threadMode: effectiveThreadMode,
-      isGitRepo: gitIsRepo,
-      replaceActiveAttempt: card.activeAttempt !== null,
-      ...(effectiveThreadMode === "existing" && binding !== null
-        ? {
-            existingThreadId: binding.threadId,
-            existingThreadWorktreePath: bindingShell?.worktreePath ?? null,
-            existingThreadBranch: bindingShell?.branch ?? null,
-            existingMessageCount: Math.max(1, bindingShell?.itemCount ?? 1),
+    const acceptanceChanged = acceptanceValue.trim() !== card.acceptance.trim();
+    const saveAcceptance = acceptanceChanged
+      ? saveCardEdits(
+          card.id,
+          { acceptance: acceptanceValue.trim() },
+          { clearEditDraft: false },
+        ).then((saved) => {
+          if (!saved.ok) {
+            setErrorMessage(saved.message ?? gt`保存失败`);
+            return false;
           }
-        : {}),
-    };
-    const result = await useFatiaoStore.getState().dispatchCard(input);
-    setBusy(false);
-    if (
-      result.ok ||
-      result.outcomeUnknown === true ||
-      result.stage === "card_update" ||
-      result.stage === "attempt_update"
-    ) {
-      onClose();
-      onFinished(result);
-      return;
-    }
-    setErrorMessage(result.message ?? DISPATCH_FAILED);
+          return true;
+        })
+      : Promise.resolve(true);
+    void saveAcceptance.then((canDispatch) => {
+      if (!canDispatch) {
+        setBusy(false);
+        return;
+      }
+      const input: FatiaoDispatchCardInput = {
+        cardId: card.id,
+        target: resolvedTarget,
+        workspace: dispatchWorkspacePlan,
+        intent,
+        ...(adoptedPlan === null ? {} : { adoptedPlan }),
+        prompt: effectivePrompt.trim(),
+        threadMode: effectiveThreadMode,
+        isGitRepo: gitIsRepo,
+        replaceActiveAttempt: card.activeAttempt !== null,
+        ...(effectiveThreadMode === "existing" && binding !== null
+          ? {
+              existingThreadId: binding.threadId,
+              existingThreadWorktreePath: bindingShell?.worktreePath ?? null,
+              existingThreadBranch: bindingShell?.branch ?? null,
+              existingMessageCount: Math.max(1, bindingShell?.itemCount ?? 1),
+            }
+          : {}),
+      };
+      void useFatiaoStore
+        .getState()
+        .dispatchCard(input)
+        .then((result) => {
+          setBusy(false);
+          if (
+            result.ok ||
+            result.outcomeUnknown === true ||
+            result.stage === "card_update" ||
+            result.stage === "attempt_update"
+          ) {
+            onClose();
+            onFinished(result);
+            return;
+          }
+          setErrorMessage(result.message ?? gt`派发失败`);
+        });
+    });
   };
 
   return (
@@ -546,340 +614,440 @@ function FatiaoDispatchDialogContent(
         if (!open && !busy) onClose();
       }}
     >
-      <DialogPopup className="sm:w-[min(46rem,92vw)] sm:max-w-[46rem]">
+      <DialogPopup className="sm:w-[min(44rem,92vw)] sm:max-w-[44rem]">
         <DialogHeader>
           <DialogTitle>
             <span className="flex items-center gap-2">
+              <PlayIcon aria-hidden className="size-4 text-primary" />
               <T>准备派发</T>
             </span>
           </DialogTitle>
-          <DialogDescription>{card.title}</DialogDescription>
+          <DialogDescription dir={textDirection(card.title) ?? "auto"}>
+            {card.title}
+          </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-4">
-            {reselectNotice !== null ? (
+            {errorMessage !== null ? (
               <Alert variant="warning" size="compact">
-                <AlertDescription>{reselectNotice}</AlertDescription>
+                <AlertDescription>{errorMessage}</AlertDescription>
+              </Alert>
+            ) : invalidReason !== null ? (
+              <Alert variant="info" size="compact">
+                <AlertDescription>{invalidReason}</AlertDescription>
               </Alert>
             ) : null}
-            {errorMessage !== null || invalidReason !== null ? (
-              <Alert variant="warning" size="compact">
-                <AlertDescription>{errorMessage ?? invalidReason}</AlertDescription>
-              </Alert>
-            ) : null}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>目标机器</T>
-                <Select value={selectedEnvId ?? ""} onValueChange={handleEnvChange}>
-                  <SelectTrigger className="w-full" aria-label={gt`目标机器`}>
-                    <SelectValue>
-                      {selectedEnv === null
-                        ? gt`选择机器`
-                        : `${selectedEnv.label}${selectedEnv.connection.phase === "connected" ? "" : gt`（离线）`}`}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {environmentList.map((env) => (
-                      <SelectItem key={env.environmentId} value={env.environmentId}>
-                        {env.label}
-                        {env.connection.phase === "connected" ? null : (
-                          <span className="text-xs text-warning-foreground">
-                            <T>离线</T>
-                          </span>
-                        )}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </label>
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>目标项目</T>
-                <Select value={selectedProjectId ?? ""} onValueChange={handleProjectChange}>
-                  <SelectTrigger className="w-full" aria-label={gt`目标项目`}>
-                    <SelectValue>{selectedProject?.title ?? gt`选择项目`}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {projectList.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium">
+                <T>这次想让 Agent 做什么</T>
+              </span>
+              <ToggleGroup
+                aria-label={gt`任务意图`}
+                value={[intent]}
+                onValueChange={(next) => {
+                  const value = next[0];
+                  if (value === "research" || value === "plan" || value === "implement") {
+                    setIntent(value);
+                  }
+                }}
+              >
+                <Toggle value="research">
+                  <SearchIcon aria-hidden />
+                  <T>先调研</T>
+                </Toggle>
+                <Toggle value="plan">
+                  <FileTextIcon aria-hidden />
+                  <T>出方案</T>
+                </Toggle>
+                <Toggle value="implement">
+                  <PlayIcon aria-hidden />
+                  <T>直接做</T>
+                </Toggle>
+              </ToggleGroup>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium">
+                <T>执行目标</T>
+              </span>
+              <Select value={selectedTargetKey ?? ""} onValueChange={handleTargetChange}>
+                <SelectTrigger className="w-full" aria-label={gt`执行目标项目`}>
+                  <SelectValue>
+                    {selectedProject === null ? (
+                      gt`选择已连接的项目`
+                    ) : (
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "inline-block size-2 shrink-0 rounded-full bg-current",
+                            fatiaoProjectColorClass(selectedProject.title, selectedProject),
+                          )}
+                        />
+                        <span className="truncate">{selectedProject.title}</span>
+                        <span className="truncate text-2xs text-muted-foreground">
+                          · {selectedEnv?.label ?? selectedProject.environmentId}
+                        </span>
+                      </span>
+                    )}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup alignItemWithTrigger={false}>
+                  {targetProjects.map((project) => {
+                    const environment = environmentList.find(
+                      (candidate) => candidate.environmentId === project.environmentId,
+                    );
+                    return (
+                      <SelectItem
+                        key={projectTargetKey(project.environmentId, project.id)}
+                        value={projectTargetKey(project.environmentId, project.id)}
+                      >
                         <span className="flex min-w-0 flex-col">
-                          <span className="truncate font-medium">{project.title}</span>
-                          <span
-                            dir="ltr"
-                            className="truncate font-mono text-2xs text-muted-foreground"
-                          >
-                            {project.workspaceRoot}
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "inline-block size-2 shrink-0 rounded-full bg-current",
+                                fatiaoProjectColorClass(project.title, project),
+                              )}
+                            />
+                            <span className="truncate font-medium">{project.title}</span>
+                          </span>
+                          <span dir="ltr" className="truncate text-2xs text-muted-foreground">
+                            {environment?.label ?? project.environmentId} · {project.workspaceRoot}
                           </span>
                         </span>
                       </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </label>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>Agent</T>
-                <Select
-                  value={selectedProviderEntry?.instanceId ?? ""}
-                  onValueChange={handleInstanceChange}
-                >
-                  <SelectTrigger className="w-full" aria-label={gt`Agent`}>
-                    <SelectValue>
-                      {selectedProviderEntry?.displayName ??
-                        (requestedModel === null ? gt`无可用 Agent` : requestedModel.instanceId)}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {providerEntries.map((entry) => (
-                      <SelectItem key={entry.instanceId} value={entry.instanceId}>
-                        {entry.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </label>
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>模型</T>
-                <Select
-                  value={selectedModel?.slug ?? ""}
-                  onValueChange={handleModelChange}
-                  disabled={selectedProviderEntry === undefined}
-                >
-                  <SelectTrigger className="w-full" aria-label={gt`模型`}>
-                    <SelectValue>
-                      {selectedModel
-                        ? (selectedModel.shortName ?? selectedModel.name)
-                        : (requestedModel?.model ?? gt`选择模型`)}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {selectedProviderEntry?.models.map((model) => (
-                      <SelectItem key={model.slug} value={model.slug}>
-                        {model.shortName ?? model.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </label>
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>权限</T>
-                <Select
-                  value={runtimeMode}
-                  onValueChange={(value) => {
-                    if (value !== null) setRuntimeOverride(value as RuntimeMode);
-                  }}
-                >
-                  <SelectTrigger className="w-full" aria-label={gt`权限`}>
-                    <SelectValue>{runtimeModeLabel(runtimeMode)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {supportedRuntimeModes.map((mode) => (
-                      <SelectItem key={mode} value={mode}>
-                        {runtimeModeLabel(mode)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </label>
-            </div>
-            <p className="-mt-2 text-2xs text-muted-foreground">
-              <T>权限由 T3 运行时落实；这里的值会随任务保存并传给本轮线程。</T>
-            </p>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="grid gap-1.5 text-xs font-medium">
-                <T>任务类型</T>
-                <Select
-                  value={intent}
-                  onValueChange={(value) => {
-                    if (value !== null) setIntent(value as FatiaoIntent);
-                  }}
-                >
-                  <SelectTrigger className="w-full" aria-label={gt`任务类型`}>
-                    <SelectValue>{intentLabel(intent)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    <SelectItem value="research">{intentLabel("research")}</SelectItem>
-                    <SelectItem value="plan">{intentLabel("plan")}</SelectItem>
-                    <SelectItem value="implement">{intentLabel("implement")}</SelectItem>
-                  </SelectPopup>
-                </Select>
-              </label>
-              {existingWorkspacePlan !== null ? (
-                <div className="grid gap-1.5 text-xs font-medium">
-                  <span>
-                    <T>工作区</T>
-                  </span>
-                  <span className="flex h-9 items-center rounded-md border border-border px-3 text-xs font-normal text-muted-foreground">
-                    {existingWorkspacePlan.mode === "worktree" ? (
-                      <T>继续原线程 Worktree</T>
-                    ) : (
-                      <T>继续原线程当前目录</T>
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <label className="grid gap-1.5 text-xs font-medium">
-                  <T>工作区</T>
-                  <Select
-                    value={workspaceMode}
-                    onValueChange={(value) => {
-                      if (value === "local" || value === "worktree") {
-                        setWorkspaceModeOverride(value);
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-full" aria-label={gt`工作区`}>
-                      <SelectValue>
-                        {workspaceMode === "worktree" ? <T>独立 Worktree</T> : <T>当前目录</T>}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup alignItemWithTrigger={false}>
-                      <SelectItem value="local">
-                        <T>当前目录</T>
-                      </SelectItem>
-                      {worktreeAvailable ? (
-                        <SelectItem value="worktree">
-                          <T>独立 Worktree</T>
-                        </SelectItem>
-                      ) : null}
-                    </SelectPopup>
-                  </Select>
-                </label>
-              )}
-              {sameTargetThread ? (
-                <label className="grid gap-1.5 text-xs font-medium">
-                  <T>线程</T>
-                  <Select
-                    value={effectiveThreadMode}
-                    onValueChange={(value) => {
-                      if (value === "new" || value === "existing") {
-                        setThreadMode(value);
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-full" aria-label={gt`线程`}>
-                      <SelectValue>
-                        {effectiveThreadMode === "existing" ? <T>继续原线程</T> : <T>新建线程</T>}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup alignItemWithTrigger={false}>
-                      <SelectItem value="new">
-                        <T>新建线程</T>
-                      </SelectItem>
-                      {canContinueExisting ? (
-                        <SelectItem value="existing">
-                          <T>继续原线程</T>
-                        </SelectItem>
-                      ) : null}
-                    </SelectPopup>
-                  </Select>
-                </label>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+              {targetProjects.length === 0 ? (
+                <p className="text-2xs text-warning-foreground">
+                  <T>没有已连接的项目，请先在 T3 中连接机器和项目。</T>
+                </p>
+              ) : null}
+              {targetDiffers && selectedProject !== null ? (
+                <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-2xs text-muted-foreground">
+                  <T>
+                    归属项目：<Var>{ownerTitle}</Var> · 本轮执行目标：
+                    <Var>{selectedProject.title}</Var>
+                  </T>
+                </p>
               ) : null}
             </div>
 
-            {sameTargetThread && binding !== null && !canContinueExisting ? (
-              <Alert variant="warning" size="compact">
-                <AlertDescription>
-                  <T>
-                    原线程正在执行、已删除、有待决请求或尚未同步快照；本次将新建线程，避免并发写入。
-                  </T>
-                </AlertDescription>
-              </Alert>
-            ) : null}
-            {effectiveThreadMode === "existing" && bindingShell?.worktreePath ? (
-              <p className="break-all text-2xs text-muted-foreground">
-                <T>继续原线程的工作区：</T>
-                <code dir="ltr">{bindingShell.worktreePath}</code>
-              </p>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+              <span>
+                <T>
+                  模型：<Var>{modelSummary}</Var>
+                </T>
+              </span>
+              <span>
+                <T>
+                  权限：<Var>{runtimeSummary}</Var>
+                </T>
+              </span>
+              <span>
+                <T>
+                  工作区：<Var>{workspaceSummary}</Var>
+                </T>
+              </span>
+              <span>
+                <T>
+                  线程：<Var>{threadSummary}</Var>
+                </T>
+              </span>
+            </div>
 
-            {activeSameProjectThreads > 0 ? (
-              <p className="text-2xs text-warning-foreground">
-                {effectiveWorkspaceMode === "worktree" ? (
-                  <T>
-                    该项目有 <Var>{activeSameProjectThreads}</Var> 条进行中的线程；独立 Worktree
-                    可隔离写入。
-                  </T>
+            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+              <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-lg border border-border/60 bg-card px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform",
+                    advancedOpen && "rotate-180",
+                  )}
+                />
+                <T>高级设置</T>
+                <span className="flex-1" />
+                {hasAdvancedOverrides ? (
+                  <span className="text-2xs font-normal text-primary">
+                    <T>已自定义</T>
+                  </span>
                 ) : (
-                  <T>
-                    该项目有 <Var>{activeSameProjectThreads}</Var>{" "}
-                    条进行中的线程；同目录并行写入会相互影响。
-                  </T>
+                  <span className="text-2xs font-normal text-muted-foreground">
+                    <T>模型、权限、工作区、原线程</T>
+                  </span>
                 )}
-              </p>
-            ) : null}
-
-            {existingWorkspacePlan === null && workspaceMode === "worktree" ? (
-              <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
-                <label className="grid gap-1.5 text-xs font-medium">
-                  <T>基线分支</T>
-                  <Input
-                    value={baseBranch}
-                    onChange={(event) => setBaseBranchOverride(event.target.value)}
-                    placeholder={
-                      gitIsRepo === true
-                        ? gt`例如 main（Git 项目必填）`
-                        : gt`留空则每个仓库使用默认分支`
-                    }
-                  />
-                </label>
-                {gitQuery.data?.hasWorkingTreeChanges === true ? (
-                  <p className="text-2xs text-warning-foreground">
-                    <T>当前目录有未提交改动；独立 Worktree 从所选基线新建，不会带上这些改动。</T>
-                  </p>
-                ) : null}
-                <label className="flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={startFromOrigin}
-                    onCheckedChange={(checked) => setStartFromOriginOverride(checked)}
-                  />
-                  <T>从远端拉取所选基线（startFromOrigin）</T>
-                </label>
-                {worktreeChoices.choices !== null && worktreeChoices.choices.length > 0 ? (
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium">
-                      <T>带入的仓库</T>
-                    </span>
-                    {worktreeChoices.choices.map((choice) => {
-                      const checked = repoSelection.selected.includes(choice.repositoryPath);
-                      return (
-                        <label
-                          key={choice.repositoryPath}
-                          className="flex items-center gap-2 text-xs"
-                        >
-                          <Checkbox
-                            checked={checked}
-                            onCheckedChange={(nextChecked) => {
-                              const next = nextChecked
-                                ? [...repoSelection.selected, choice.repositoryPath]
-                                : repoSelection.selected.filter(
-                                    (path) => path !== choice.repositoryPath,
-                                  );
-                              setChosenRepoPaths(next);
-                            }}
-                          />
-                          <span className="truncate">{choice.name}</span>
-                        </label>
-                      );
-                    })}
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <div className="mt-2 flex flex-col gap-3 rounded-lg border border-border/60 bg-muted/15 p-3">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <label className="grid gap-1.5 text-xs font-medium">
+                      <T>Agent</T>
+                      <Select
+                        value={selectedProviderEntry?.instanceId ?? ""}
+                        onValueChange={handleInstanceChange}
+                      >
+                        <SelectTrigger className="w-full" aria-label={gt`Agent`}>
+                          <SelectValue>
+                            {selectedProviderEntry?.displayName ??
+                              (requestedModel === null
+                                ? gt`无可用 Agent`
+                                : requestedModel.instanceId)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup alignItemWithTrigger={false}>
+                          {providerEntries.map((entry) => (
+                            <SelectItem key={entry.instanceId} value={entry.instanceId}>
+                              {entry.displayName}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </label>
+                    <label className="grid gap-1.5 text-xs font-medium">
+                      <T>模型</T>
+                      <Select
+                        value={selectedModel?.slug ?? ""}
+                        onValueChange={handleModelChange}
+                        disabled={selectedProviderEntry === undefined}
+                      >
+                        <SelectTrigger className="w-full" aria-label={gt`模型`}>
+                          <SelectValue>
+                            {selectedModel
+                              ? (selectedModel.shortName ?? selectedModel.name)
+                              : (requestedModel?.model ?? gt`选择模型`)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup alignItemWithTrigger={false}>
+                          {selectedProviderEntry?.models.map((model) => (
+                            <SelectItem key={model.slug} value={model.slug}>
+                              {model.shortName ?? model.name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </label>
+                    <label className="grid gap-1.5 text-xs font-medium">
+                      <T>权限</T>
+                      <Select
+                        value={runtimeMode}
+                        onValueChange={(value) => {
+                          if (value !== null) setRuntimeOverride(value as RuntimeMode);
+                        }}
+                      >
+                        <SelectTrigger className="w-full" aria-label={gt`权限`}>
+                          <SelectValue>{runtimeModeLabel(runtimeMode)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup alignItemWithTrigger={false}>
+                          {supportedRuntimeModes.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {runtimeModeLabel(mode)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </label>
                   </div>
-                ) : null}
-              </div>
-            ) : existingWorkspacePlan === null ? (
-              <p className="text-2xs text-muted-foreground">
-                {gitIsRepo === false && !worktreeChoices.tracksGitRepositories ? (
-                  <T>普通文件夹，仅提供当前目录；同目录里的并行任务会共享工作区写入。</T>
-                ) : gitQuery.data?.hasWorkingTreeChanges === true ? (
-                  <T>直接使用当前目录；该目录有未提交改动，将随本轮一起可见。</T>
-                ) : (
-                  <T>直接使用当前目录；同目录里的并行任务会共享工作区写入。</T>
-                )}
-              </p>
-            ) : null}
+                  <p className="text-2xs text-muted-foreground">
+                    <T>权限由 T3 运行时落实；这里的值会随任务保存并传给本轮线程。</T>
+                  </p>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {existingWorkspacePlan !== null ? (
+                      <div className="grid gap-1.5 text-xs font-medium">
+                        <span>
+                          <T>工作区</T>
+                        </span>
+                        <span className="flex h-8 items-center rounded-md border border-border px-3 text-xs font-normal text-muted-foreground">
+                          {existingWorkspacePlan.mode === "worktree" ? (
+                            <T>继续原线程 Worktree</T>
+                          ) : (
+                            <T>继续原线程当前目录</T>
+                          )}
+                        </span>
+                      </div>
+                    ) : (
+                      <label className="grid gap-1.5 text-xs font-medium">
+                        <T>工作区</T>
+                        <Select
+                          value={workspaceMode}
+                          onValueChange={(value) => {
+                            if (value === "local" || value === "worktree") {
+                              setWorkspaceModeOverride(value);
+                            }
+                          }}
+                        >
+                          <SelectTrigger className="w-full" aria-label={gt`工作区`}>
+                            <SelectValue>
+                              {workspaceMode === "worktree" ? (
+                                <T>独立 Worktree</T>
+                              ) : (
+                                <T>当前目录</T>
+                              )}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup alignItemWithTrigger={false}>
+                            <SelectItem value="local">
+                              <T>当前目录</T>
+                            </SelectItem>
+                            {worktreeAvailable ? (
+                              <SelectItem value="worktree">
+                                <T>独立 Worktree</T>
+                              </SelectItem>
+                            ) : null}
+                          </SelectPopup>
+                        </Select>
+                      </label>
+                    )}
+                    {sameTargetThread ? (
+                      <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-card px-3 py-2 text-xs">
+                        <span className="flex flex-col gap-0.5">
+                          <span className="font-medium">
+                            <T>继续原线程</T>
+                          </span>
+                          <span className="text-2xs text-muted-foreground">
+                            {canContinueExisting ? (
+                              <T>复用原线程继续本轮</T>
+                            ) : (
+                              <T>原线程不可用或仍在执行，本次将新建线程。</T>
+                            )}
+                          </span>
+                        </span>
+                        <Switch
+                          checked={effectiveThreadMode === "existing"}
+                          disabled={!canContinueExisting}
+                          onCheckedChange={(checked) => setThreadMode(checked ? "existing" : "new")}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-card px-3 py-2 text-xs">
+                        <span className="flex flex-col gap-0.5">
+                          <span className="font-medium">
+                            <T>线程</T>
+                          </span>
+                          <span className="text-2xs text-muted-foreground">
+                            <T>新建线程</T>
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {effectiveThreadMode === "existing" && bindingShell?.worktreePath ? (
+                    <p className="break-all text-2xs text-muted-foreground">
+                      <T>继续原线程的工作区：</T>
+                      <code dir="ltr">{bindingShell.worktreePath}</code>
+                    </p>
+                  ) : null}
+
+                  {activeSameProjectThreads > 0 ? (
+                    <p className="text-2xs text-warning-foreground">
+                      {effectiveWorkspaceMode === "worktree" ? (
+                        <T>
+                          该项目有 <Var>{activeSameProjectThreads}</Var> 条进行中的线程；独立
+                          Worktree 可隔离写入。
+                        </T>
+                      ) : (
+                        <T>
+                          该项目有 <Var>{activeSameProjectThreads}</Var>{" "}
+                          条进行中的线程；同目录并行写入会相互影响。
+                        </T>
+                      )}
+                    </p>
+                  ) : null}
+
+                  {existingWorkspacePlan === null && workspaceMode === "worktree" ? (
+                    <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-card p-3">
+                      <label className="grid gap-1.5 text-xs font-medium">
+                        <T>基线分支</T>
+                        <Input
+                          value={baseBranch}
+                          onChange={(event) => setBaseBranchOverride(event.target.value)}
+                          placeholder={
+                            gitIsRepo === true
+                              ? gt`例如 main（Git 项目必填）`
+                              : gt`留空则每个仓库使用默认分支`
+                          }
+                        />
+                      </label>
+                      {gitQuery.data?.hasWorkingTreeChanges === true ? (
+                        <p className="text-2xs text-warning-foreground">
+                          <T>
+                            当前目录有未提交改动；独立 Worktree 从所选基线新建，不会带上这些改动。
+                          </T>
+                        </p>
+                      ) : null}
+                      <label className="flex items-center gap-2 text-xs">
+                        <Checkbox
+                          checked={startFromOrigin}
+                          onCheckedChange={(checked) => setStartFromOriginOverride(checked)}
+                        />
+                        <T>从远端拉取所选基线（startFromOrigin）</T>
+                      </label>
+                      {worktreeChoices.choices !== null && worktreeChoices.choices.length > 0 ? (
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-xs font-medium">
+                            <T>带入的仓库</T>
+                          </span>
+                          {worktreeChoices.choices.map((choice) => {
+                            const checked = repoSelection.selected.includes(choice.repositoryPath);
+                            return (
+                              <label
+                                key={choice.repositoryPath}
+                                className="flex items-center gap-2 text-xs"
+                              >
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={(nextChecked) => {
+                                    const next = nextChecked
+                                      ? [...repoSelection.selected, choice.repositoryPath]
+                                      : repoSelection.selected.filter(
+                                          (path) => path !== choice.repositoryPath,
+                                        );
+                                    setChosenRepoPaths(next);
+                                  }}
+                                />
+                                <span className="truncate">{choice.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : existingWorkspacePlan === null ? (
+                    <p className="text-2xs text-muted-foreground">
+                      {gitIsRepo === false && !worktreeChoices.tracksGitRepositories ? (
+                        <T>普通文件夹，仅提供当前目录；同目录里的并行任务会共享工作区写入。</T>
+                      ) : gitQuery.data?.hasWorkingTreeChanges === true ? (
+                        <T>直接使用当前目录；该目录有未提交改动，将随本轮一起可见。</T>
+                      ) : (
+                        <T>直接使用当前目录；同目录里的并行任务会共享工作区写入。</T>
+                      )}
+                    </p>
+                  ) : null}
+
+                  {hasAdvancedOverrides ? (
+                    <div>
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="ghost-muted"
+                        onClick={resetAdvanced}
+                      >
+                        <T>恢复继承默认</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
 
             {card.sourceRefs.length > 0 ? (
-              <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3">
+              <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/15 p-3">
                 <span className="text-xs font-medium">
                   <T>引用摘录</T>
                 </span>
@@ -897,7 +1065,12 @@ function FatiaoDispatchDialogContent(
                           );
                         }}
                       />
-                      <span className="line-clamp-2 min-w-0 text-muted-foreground">
+                      <span
+                        className="line-clamp-2 min-w-0 text-muted-foreground"
+                        dir={
+                          textDirection(ref.citation.comment?.trim() || ref.citation.text) ?? "auto"
+                        }
+                      >
                         {ref.citation.comment?.trim() || ref.citation.text}
                       </span>
                     </label>
@@ -926,84 +1099,50 @@ function FatiaoDispatchDialogContent(
               <Textarea
                 rows={8}
                 value={effectivePrompt}
+                placeholder={gt`写下要发给 Agent 的完整内容`}
+                aria-label={gt`实际发送内容`}
                 onChange={(event) => {
                   setPromptDraft(event.target.value);
                   setDispatchPromptDraft(card.id, event.target.value);
                 }}
-                placeholder={gt`写下要发给 Agent 的完整内容`}
               />
             </label>
 
-            <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-3 text-xs">
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
-                <span>
-                  <T>目标</T>：{selectedEnv?.label ?? gt`未选择`} ·{" "}
-                  {selectedProject?.title ?? gt`未选择`} ·{" "}
-                  {selectedProviderEntry?.displayName ?? gt`未选择`} /{" "}
-                  {selectedModel?.shortName ??
-                    selectedModel?.name ??
-                    requestedModel?.model ??
-                    gt`未选择`}
-                </span>
-                <span>
-                  <T>权限</T>：{runtimeModeLabel(runtimeMode)}
-                </span>
-                <span>
-                  <T>工作区</T>：
-                  {existingWorkspacePlan !== null ? (
-                    <>
-                      {existingWorkspacePlan.mode === "worktree" ? (
-                        <T>继续原线程 Worktree</T>
-                      ) : (
-                        <T>继续原线程当前目录</T>
-                      )}
-                      {existingWorkspacePlan.branch ? ` · ${existingWorkspacePlan.branch}` : ""}
-                      {existingWorkspacePlan.worktreePath
-                        ? ` · ${existingWorkspacePlan.worktreePath}`
-                        : ""}
-                    </>
-                  ) : effectiveWorkspaceMode === "worktree" ? (
-                    <>
-                      <T>独立 Worktree</T>
-                      {baseBranch.trim() ? ` · ${baseBranch.trim()}` : ""}
-                      {startFromOrigin ? " · " : ""}
-                      {startFromOrigin ? <T>从远端拉取</T> : null}
-                    </>
-                  ) : (
-                    <T>当前目录</T>
-                  )}
-                </span>
-                <span>
-                  <T>线程</T>：
-                  {effectiveThreadMode === "existing" ? (
-                    <>
-                      <T>继续原线程</T> {binding?.threadId}
-                    </>
-                  ) : (
-                    <T>新建线程</T>
-                  )}
-                </span>
-              </div>
-              <pre
-                dir="auto"
-                className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-card p-2 font-sans text-xs text-foreground"
-              >
-                {effectivePrompt}
-              </pre>
-              <p className="text-2xs text-muted-foreground">
-                <T>预填草稿会新建或复用空草稿，不会覆盖已有内容的原草稿；真实发送后再核对关联。</T>
-              </p>
-            </div>
+            {intent === "implement" ? (
+              <label className="grid gap-1.5 text-xs font-medium">
+                <T>验收标准</T>
+                <Textarea
+                  rows={2}
+                  value={acceptanceValue}
+                  placeholder={gt`写清怎样算完成（可选）`}
+                  aria-label={gt`验收标准`}
+                  onChange={(event) => setAcceptanceValue(event.target.value)}
+                />
+              </label>
+            ) : (
+              <details className="rounded-lg border border-border/60 bg-card p-3 text-xs">
+                <summary className="cursor-pointer font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <T>验收标准（可选）</T>
+                </summary>
+                <div className="mt-2">
+                  <Textarea
+                    rows={2}
+                    value={acceptanceValue}
+                    placeholder={gt`写清怎样算完成（可选）`}
+                    aria-label={gt`验收标准`}
+                    onChange={(event) => setAcceptanceValue(event.target.value)}
+                  />
+                </div>
+              </details>
+            )}
           </div>
         </DialogPanel>
         <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy}
-            onClick={() => void prefillDraft()}
-          >
-            <T>预填 T3 草稿（待发送）</T>
+          <p className="min-w-0 flex-1 text-2xs text-muted-foreground">
+            <T>确认派发前不会调用任何模型</T>
+          </p>
+          <Button type="button" variant="ghost-muted" disabled={busy} onClick={prefillDraft}>
+            <T>预填草稿（待发送）</T>
           </Button>
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
             <T>取消</T>
@@ -1011,7 +1150,7 @@ function FatiaoDispatchDialogContent(
           <Button
             type="button"
             disabled={busy || invalidReason !== null || resolvedTarget === null}
-            onClick={() => void confirmDispatch()}
+            onClick={confirmDispatch}
           >
             <T>确认派发</T>
           </Button>

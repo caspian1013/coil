@@ -17,14 +17,21 @@ export async function captureAssistantCitationToFatiao(citation: AssistantCitati
     capturedAt: new Date().toISOString(),
   };
   const m = await getMessages();
-  const state = useFatiaoStore.getState();
+  let state = useFatiaoStore.getState();
+  if (state.configStatus !== "ready" && state.storageMode === "local") {
+    await state.load({ refreshListCache: true });
+    state = useFatiaoStore.getState();
+  }
   if (state.configStatus !== "ready") {
     state.addPendingCapture(ref);
+    const localMode = state.storageMode === "local";
     toastManager.add(
       stackedThreadToast({
         type: "warning",
-        title: m(msg("请先选择发条数据目录")),
-        description: m(msg("摘录已暂存；完成数据目录设置后可在发条页保存。")),
+        title: localMode ? m(msg("本机存储尚未就绪")) : m(msg("请先选择 Coil 数据目录")),
+        description: localMode
+          ? (state.configError ?? m(msg("摘录已暂存；本机存储就绪后可在 Coil 页保存。")))
+          : m(msg("摘录已暂存；完成数据目录设置后可在 Coil 页保存。")),
       }),
     );
     return;

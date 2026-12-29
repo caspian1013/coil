@@ -168,6 +168,28 @@ describe("prepareFatiaoDispatch", () => {
     expect(prepared.startTurnInput.resendAfterSocketLoss).toBe(false);
     expect(prepared.startTurnInput.dispatchMode).toBe("auto");
   });
+
+  it("resolves the dispatch intent from the explicit choice, card intent, then research", () => {
+    const explicit = prepare({
+      card: { ...card, intent: null },
+      intent: "plan",
+    });
+    expect(explicit.ok).toBe(true);
+    if (!explicit.ok) return;
+    expect(explicit.pending.intent).toBe("plan");
+    expect(explicit.attempt.intent).toBe("plan");
+
+    const fromCard = prepare({ card: { ...card, intent: "implement" } });
+    expect(fromCard.ok).toBe(true);
+    if (!fromCard.ok) return;
+    expect(fromCard.pending.intent).toBe("implement");
+
+    const fallback = prepare({ card: { ...card, intent: null } });
+    expect(fallback.ok).toBe(true);
+    if (!fallback.ok) return;
+    expect(fallback.pending.intent).toBe("research");
+    expect(fallback.attempt.intent).toBe("research");
+  });
 });
 
 describe("Fatiao receipt helpers", () => {

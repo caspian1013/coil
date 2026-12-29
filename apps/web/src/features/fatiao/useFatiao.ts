@@ -7,14 +7,18 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import type { FatiaoCard } from "@t3tools/shared/fatiaoStorage";
 import * as Atom from "effect/reactivity/Atom";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { createElement, useEffect, useRef, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { useConnectedEnvironmentIds, useEnvironmentConnected } from "../../state/environments";
+import { FatiaoQuickCaptureDialog } from "./components/FatiaoQuickCaptureDialog";
+import { createFatiaoCrossTabSync, fatiaoSyncChannelName, fatiaoTabSyncOriginId } from "./idbStore";
 import {
   computeFatiaoCardStatus,
+  isFatiaoEndedGroup,
   isFatiaoMineGroup,
   type FatiaoCardStatus,
   type FatiaoComputedGroup,
@@ -146,7 +150,7 @@ export function useFatiaoCardStatuses(): FatiaoCardStatuses {
     if (status.hint === "missing_thread" && threadChecks[cardId]?.status !== "missing") {
       continue;
     }
-    if (status.group === "done") continue;
+    if (isFatiaoEndedGroup(status.group)) continue;
     definitive[cardId] = status.group;
   }
   const definitiveKey = JSON.stringify(definitive);
@@ -171,7 +175,11 @@ export function useFatiaoMineCount(): number {
 
 export function FatiaoBridge() {
   const config = useFatiaoStore((state) => state.config);
+  const storageMode = useFatiaoStore((state) => state.storageMode);
+  const storageScopeKey = useFatiaoStore((state) => state.storageScopeKey);
   const load = useFatiaoStore((state) => state.load);
+  const setStorageScopeKey = useFatiaoStore((state) => state.setStorageScopeKey);
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
   const environmentConnected = useEnvironmentConnected(config?.environmentId ?? null);
   const hasUnsaved = useFatiaoStore((state) => {
     if (Object.keys(state.conflicts).length > 0) return true;
@@ -185,17 +193,37 @@ export function FatiaoBridge() {
     );
   });
   const lastLoadKeyRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the Fatiao data directory on mount and whenever its environment reconnects
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scopes local storage to the primary/local environment once it is known
   useEffect(() => {
+    if (localEnvironmentId === null) return;
+    if (localEnvironmentId !== storageScopeKey) void setStorageScopeKey(localEnvironmentId);
+  }, [localEnvironmentId, storageScopeKey, setStorageScopeKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the active Fatiao backend on mount and refreshes when another tab changes local storage
+  useEffect(() => {
+    if (storageMode === "local") {
+      const key = `local\u0000${storageScopeKey}`;
+      if (lastLoadKeyRef.current !== key) {
+        lastLoadKeyRef.current = key;
+        void load({ refreshListCache: true });
+      }
+      const sync = createFatiaoCrossTabSync(
+        fatiaoSyncChannelName(storageScopeKey),
+        () => {
+          void load({ refreshListCache: true });
+        },
+        { originId: fatiaoTabSyncOriginId() },
+      );
+      return () => sync.close();
+    }
     if (config === null) {
       lastLoadKeyRef.current = null;
       return;
     }
-    const key = `${config.environmentId}\u0000${config.projectId}\u0000${config.workspaceRoot}\u0000${environmentConnected ? "connected" : "offline"}`;
+    const key = `file_dir\u0000${config.environmentId}\u0000${config.projectId}\u0000${config.workspaceRoot}\u0000${environmentConnected ? "connected" : "offline"}`;
     if (lastLoadKeyRef.current === key) return;
     lastLoadKeyRef.current = key;
     void load({ refreshListCache: true });
-  }, [config, environmentConnected, load]);
+  }, [config, environmentConnected, load, storageMode, storageScopeKey]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warns before refresh when in-memory Fatiao drafts or conflicts are unsaved
   useEffect(() => {
     if (!hasUnsaved) return;
@@ -206,5 +234,5 @@ export function FatiaoBridge() {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [hasUnsaved]);
-  return null;
+  return createElement(FatiaoQuickCaptureDialog);
 }

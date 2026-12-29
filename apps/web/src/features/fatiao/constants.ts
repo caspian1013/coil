@@ -11,3 +11,6 @@ export const INTENT_INSTRUCTIONS: Readonly<Record<FatiaoIntent, string>> = {
 export const FATIAO_DATA_DIR_STORAGE_KEY = "t3code:fatiao:data-dir:v1";
 export const FATIAO_PREFS_STORAGE_KEY = "t3code:fatiao:prefs:v1";
 export const FATIAO_VIEW_CACHE_STORAGE_KEY = "t3code:fatiao:view-cache:v1";
+export const FATIAO_STORAGE_MODE_KEY = "t3code:fatiao:storage-mode:v1";
+export const FATIAO_STORAGE_SCOPE_KEY = "t3code:fatiao:storage-scope:v1";
+export const FATIAO_IDB_PREFIX = "t3code:fatiao:idb:v1:";

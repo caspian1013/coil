@@ -26,6 +26,7 @@ const PREVIEW_LIMIT = 4_000;
 
 export type FatiaoLane = "idea" | "ready";
 export type FatiaoIntent = "research" | "plan" | "implement";
+export type FatiaoProgress = "todo" | "in_progress";
 export type FatiaoThreadMode = "new" | "existing";
 export type FatiaoWorkspaceMode = "local" | "worktree";
 export type FatiaoDispatchStatus =
@@ -34,6 +35,21 @@ export type FatiaoDispatchStatus =
   | "unknown"
   | "rejected"
   | "verified_not_created";
+
+export interface FatiaoProjectRef {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly projectTitle?: string | undefined;
+}
+
+export interface FatiaoAdoptedPlan {
+  readonly attemptId: string;
+  readonly round: number;
+  readonly threadId: ThreadId | null;
+  readonly runId: RunId | null;
+  readonly summary: string;
+  readonly at: string;
+}
 
 export interface FatiaoTarget {
   readonly environmentId: EnvironmentId;
@@ -130,8 +146,36 @@ export type FatiaoAcceptedDecision = {
   readonly hadLaterConversation?: boolean | undefined;
 };
 
+export type FatiaoCompletedDecision = {
+  readonly kind: "completed";
+  readonly at: string;
+  readonly note?: string | undefined;
+};
+
+export type FatiaoCancelledDecision = {
+  readonly kind: "cancelled";
+  readonly at: string;
+  readonly reason?: string | undefined;
+};
+
+export type FatiaoTerminalDecision =
+  | FatiaoCompletedDecision
+  | FatiaoCancelledDecision
+  | FatiaoAcceptedDecision;
+
+export type FatiaoPlanAdoptedDecision = {
+  readonly kind: "plan_adopted";
+  readonly at: string;
+  readonly attemptId: string;
+  readonly round: number;
+  readonly threadId: ThreadId | null;
+  readonly runId: RunId | null;
+  readonly summary: string;
+};
+
 export type FatiaoDecision =
-  | FatiaoAcceptedDecision
+  | FatiaoTerminalDecision
+  | FatiaoPlanAdoptedDecision
   | {
       readonly kind: "returned";
       readonly at: string;
@@ -152,13 +196,19 @@ export interface FatiaoCard {
   readonly title: string;
   readonly body: string;
   readonly sourceRefs: ReadonlyArray<FatiaoSourceRef>;
+  readonly project?: FatiaoProjectRef | null | undefined;
   readonly target: FatiaoTarget | null;
-  readonly intent: FatiaoIntent;
+  readonly intent: FatiaoIntent | null;
+  readonly progress?: FatiaoProgress | undefined;
+  readonly plannedDate?: string | null | undefined;
+  readonly manualOnly?: boolean | undefined;
+  readonly adoptedPlan?: FatiaoAdoptedPlan | null | undefined;
+  readonly version?: number | undefined;
   readonly acceptance: string;
   readonly rank: number;
   readonly blockedBy: ReadonlyArray<string>;
   readonly activeAttempt: FatiaoAttemptPointer | null;
-  readonly decision: FatiaoAcceptedDecision | null;
+  readonly decision: FatiaoTerminalDecision | null;
   readonly decisions: ReadonlyArray<FatiaoDecision>;
   readonly lane: FatiaoLane;
   readonly round: number;
@@ -168,6 +218,33 @@ export interface FatiaoCard {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly deletedAt: string | null;
+}
+
+export interface FatiaoExportBundle {
+  readonly kind: "fatiao-export";
+  readonly schemaVersion: typeof FATIAO_SCHEMA_VERSION;
+  readonly exportedAt: string;
+  readonly cards: ReadonlyArray<FatiaoCard>;
+  readonly attempts: ReadonlyArray<FatiaoAttempt>;
+}
+
+export interface FatiaoImportExisting {
+  readonly cards: ReadonlyArray<FatiaoCard>;
+  readonly attempts: ReadonlyArray<FatiaoAttempt>;
+}
+
+export interface FatiaoImportConflict {
+  readonly cardId: string;
+  readonly existing: FatiaoCard;
+  readonly incoming: FatiaoCard;
+}
+
+export interface FatiaoImportPlan {
+  readonly newCards: ReadonlyArray<FatiaoCard>;
+  readonly identicalCardIds: ReadonlyArray<string>;
+  readonly conflicts: ReadonlyArray<FatiaoImportConflict>;
+  readonly newAttempts: ReadonlyArray<FatiaoAttempt>;
+  readonly identicalAttemptIds: ReadonlyArray<string>;
 }
 
 export interface FatiaoAttempt {
@@ -397,6 +474,35 @@ function isIntent(value: unknown): value is FatiaoIntent {
   return value === "research" || value === "plan" || value === "implement";
 }
 
+function isProgress(value: unknown): value is FatiaoProgress {
+  return value === "todo" || value === "in_progress";
+}
+
+function isPlannedDate(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function isProjectRef(value: unknown): value is FatiaoProjectRef {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.environmentId) &&
+    isNonEmptyString(value.projectId) &&
+    (value.projectTitle === undefined || typeof value.projectTitle === "string")
+  );
+}
+
+function isAdoptedPlan(value: unknown): value is FatiaoAdoptedPlan {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.attemptId) &&
+    isFiniteNumber(value.round) &&
+    (value.threadId === null || isNonEmptyString(value.threadId)) &&
+    (value.runId === null || isNonEmptyString(value.runId)) &&
+    typeof value.summary === "string" &&
+    isIsoTimestamp(value.at)
+  );
+}
+
 function isThreadMode(value: unknown): value is FatiaoThreadMode {
   return value === "new" || value === "existing";
 }
@@ -585,9 +691,47 @@ function isAcceptedDecision(value: unknown): value is FatiaoAcceptedDecision {
   );
 }
 
+function isCompletedDecision(value: unknown): value is FatiaoCompletedDecision {
+  return (
+    isRecord(value) &&
+    value.kind === "completed" &&
+    isIsoTimestamp(value.at) &&
+    (value.note === undefined || typeof value.note === "string")
+  );
+}
+
+function isCancelledDecision(value: unknown): value is FatiaoCancelledDecision {
+  return (
+    isRecord(value) &&
+    value.kind === "cancelled" &&
+    isIsoTimestamp(value.at) &&
+    (value.reason === undefined || typeof value.reason === "string")
+  );
+}
+
+function isTerminalDecision(value: unknown): value is FatiaoTerminalDecision {
+  return isAcceptedDecision(value) || isCompletedDecision(value) || isCancelledDecision(value);
+}
+
+function isPlanAdoptedDecision(value: unknown): value is FatiaoPlanAdoptedDecision {
+  return (
+    isRecord(value) &&
+    value.kind === "plan_adopted" &&
+    isIsoTimestamp(value.at) &&
+    isNonEmptyString(value.attemptId) &&
+    isFiniteNumber(value.round) &&
+    (value.threadId === null || isNonEmptyString(value.threadId)) &&
+    (value.runId === null || isNonEmptyString(value.runId)) &&
+    typeof value.summary === "string"
+  );
+}
+
 function isDecision(value: unknown): value is FatiaoDecision {
   if (!isRecord(value) || !isIsoTimestamp(value.at)) return false;
   if (value.kind === "accepted") return isAcceptedDecision(value);
+  if (value.kind === "completed") return isCompletedDecision(value);
+  if (value.kind === "cancelled") return isCancelledDecision(value);
+  if (value.kind === "plan_adopted") return isPlanAdoptedDecision(value);
   if (value.kind === "returned") {
     return (
       isNonEmptyString(value.attemptId) &&
@@ -601,6 +745,31 @@ function isDecision(value: unknown): value is FatiaoDecision {
     );
   }
   return false;
+}
+
+export function normalizeFatiaoCard(card: FatiaoCard): FatiaoCard {
+  const project =
+    card.project !== undefined
+      ? card.project
+      : card.target === null
+        ? null
+        : {
+            environmentId: card.target.environmentId,
+            projectId: card.target.projectId,
+            ...(card.target.projectTitle === undefined
+              ? {}
+              : { projectTitle: card.target.projectTitle }),
+          };
+  return {
+    ...card,
+    project,
+    intent: card.intent ?? null,
+    progress: card.progress ?? "todo",
+    plannedDate: card.plannedDate ?? null,
+    manualOnly: card.manualOnly ?? false,
+    adoptedPlan: card.adoptedPlan ?? null,
+    version: card.version ?? 1,
+  };
 }
 
 export function parseFatiaoCard(raw: string): FatiaoCard | null {
@@ -618,14 +787,25 @@ export function parseFatiaoCard(raw: string): FatiaoCard | null {
     typeof value.body !== "string" ||
     !Array.isArray(value.sourceRefs) ||
     !value.sourceRefs.every(isSourceRef) ||
+    (value.project !== undefined && value.project !== null && !isProjectRef(value.project)) ||
     (value.target !== null && !isTarget(value.target)) ||
-    !isIntent(value.intent) ||
+    (value.intent !== undefined && value.intent !== null && !isIntent(value.intent)) ||
+    (value.progress !== undefined && !isProgress(value.progress)) ||
+    (value.plannedDate !== undefined &&
+      value.plannedDate !== null &&
+      !isPlannedDate(value.plannedDate)) ||
+    (value.manualOnly !== undefined && typeof value.manualOnly !== "boolean") ||
+    (value.adoptedPlan !== undefined &&
+      value.adoptedPlan !== null &&
+      !isAdoptedPlan(value.adoptedPlan)) ||
+    (value.version !== undefined &&
+      (!isFiniteNumber(value.version) || !Number.isInteger(value.version) || value.version < 1)) ||
     typeof value.acceptance !== "string" ||
     !isFiniteNumber(value.rank) ||
     !Array.isArray(value.blockedBy) ||
     !value.blockedBy.every((id) => typeof id === "string") ||
     (value.activeAttempt !== null && !isAttemptPointer(value.activeAttempt)) ||
-    (value.decision !== null && !isAcceptedDecision(value.decision)) ||
+    (value.decision !== null && !isTerminalDecision(value.decision)) ||
     !Array.isArray(value.decisions) ||
     !value.decisions.every(isDecision) ||
     !isLane(value.lane) ||
@@ -639,7 +819,7 @@ export function parseFatiaoCard(raw: string): FatiaoCard | null {
   ) {
     return null;
   }
-  return value as unknown as FatiaoCard;
+  return normalizeFatiaoCard(value as unknown as FatiaoCard);
 }
 
 export function parseFatiaoAttempt(raw: string): FatiaoAttempt | null {
@@ -698,6 +878,142 @@ export function parseFatiaoMeta(raw: string): FatiaoMeta | null {
     return null;
   }
   return value as unknown as FatiaoMeta;
+}
+
+export function serializeFatiaoExportBundle(bundle: FatiaoExportBundle): string {
+  return `${JSON.stringify(bundle, null, 2)}\n`;
+}
+
+const EXPORT_BUNDLE_KEYS = new Set(["kind", "schemaVersion", "exportedAt", "cards", "attempts"]);
+
+export function parseFatiaoExportBundle(raw: string): FatiaoExportBundle | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  if (
+    Object.keys(value).some((key) => !EXPORT_BUNDLE_KEYS.has(key)) ||
+    value.kind !== "fatiao-export" ||
+    value.schemaVersion !== FATIAO_SCHEMA_VERSION ||
+    !isIsoTimestamp(value.exportedAt) ||
+    !Array.isArray(value.cards) ||
+    !Array.isArray(value.attempts)
+  ) {
+    return null;
+  }
+  const cards: FatiaoCard[] = [];
+  const cardIds = new Set<string>();
+  for (const item of value.cards) {
+    if (!isRecord(item)) return null;
+    const card = parseFatiaoCard(JSON.stringify(item));
+    if (card === null || cardIds.has(card.id)) return null;
+    cardIds.add(card.id);
+    cards.push(card);
+  }
+  const attempts: FatiaoAttempt[] = [];
+  const attemptIds = new Set<string>();
+  for (const item of value.attempts) {
+    if (!isRecord(item)) return null;
+    const attempt = parseFatiaoAttempt(JSON.stringify(item));
+    if (attempt === null || attemptIds.has(attempt.id)) return null;
+    attemptIds.add(attempt.id);
+    attempts.push(attempt);
+  }
+  return {
+    kind: "fatiao-export",
+    schemaVersion: FATIAO_SCHEMA_VERSION,
+    exportedAt: value.exportedAt,
+    cards,
+    attempts,
+  };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (isRecord(value)) {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function sameFatiaoContent(left: unknown, right: unknown): boolean {
+  return canonicalJson(left) === canonicalJson(right);
+}
+
+export function planFatiaoImport(
+  existing: FatiaoImportExisting,
+  bundle: FatiaoExportBundle,
+): FatiaoImportPlan {
+  const existingCards = new Map<string, FatiaoCard>(
+    existing.cards.map((card) => {
+      const normalized = normalizeFatiaoCard(card);
+      return [normalized.id, normalized] as const;
+    }),
+  );
+  const existingAttempts = new Map<string, FatiaoAttempt>();
+  for (const attempt of existing.attempts) {
+    existingAttempts.set(attempt.id, attempt);
+  }
+
+  const newCards: FatiaoCard[] = [];
+  const identicalCardIds: string[] = [];
+  const conflicts: FatiaoImportConflict[] = [];
+  const incomingCards = new Map<string, FatiaoCard>();
+  for (const rawCard of bundle.cards) {
+    const incoming = normalizeFatiaoCard(rawCard);
+    const priorIncoming = incomingCards.get(incoming.id);
+    if (priorIncoming !== undefined) {
+      if (!sameFatiaoContent(priorIncoming, incoming)) {
+        conflicts.push({ cardId: incoming.id, existing: priorIncoming, incoming });
+      }
+      continue;
+    }
+    incomingCards.set(incoming.id, incoming);
+    const existingCard = existingCards.get(incoming.id);
+    if (existingCard === undefined) {
+      newCards.push(incoming);
+    } else if (sameFatiaoContent(existingCard, incoming)) {
+      identicalCardIds.push(incoming.id);
+    } else {
+      conflicts.push({ cardId: incoming.id, existing: existingCard, incoming });
+    }
+  }
+
+  const knownCardIds = new Set<string>([...existingCards.keys(), ...incomingCards.keys()]);
+  const newAttempts: FatiaoAttempt[] = [];
+  const identicalAttemptIds: string[] = [];
+  const seenIncomingAttempts = new Set<string>();
+  for (const rawAttempt of bundle.attempts) {
+    if (seenIncomingAttempts.has(rawAttempt.id)) continue;
+    seenIncomingAttempts.add(rawAttempt.id);
+    const existingAttempt = existingAttempts.get(rawAttempt.id);
+    if (existingAttempt !== undefined) {
+      if (sameFatiaoContent(existingAttempt, rawAttempt)) {
+        identicalAttemptIds.push(rawAttempt.id);
+      }
+      continue;
+    }
+    if (!knownCardIds.has(rawAttempt.cardId)) continue;
+    newAttempts.push(rawAttempt);
+  }
+
+  return {
+    newCards,
+    identicalCardIds,
+    conflicts,
+    newAttempts,
+    identicalAttemptIds,
+  };
 }
 
 function previewOf(contents: string): string {

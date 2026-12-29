@@ -118,7 +118,10 @@ export function createFatiaoFileStore(input: {
             ...(options?.allowMissing === true ? { allowMissing: true } : {}),
           },
         });
-        const exit = await Effect.runPromiseExit(awaitAtomResult(appAtomRegistry, atom));
+        // A write can follow a cached missing-file result, including the first metadata read.
+        const exit = await Effect.runPromiseExit(
+          awaitAtomResult(appAtomRegistry, atom, { refresh: true }),
+        );
         if (Exit.isFailure(exit)) {
           const mapped = mapQueryFailure(exit, `Could not read ${relativePath}.`);
           return {

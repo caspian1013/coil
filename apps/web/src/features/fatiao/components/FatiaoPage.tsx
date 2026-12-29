@@ -1,30 +1,41 @@
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
+  FatiaoAdoptedPlan,
   FatiaoCard,
   FatiaoCardRecord,
-  FatiaoLane,
-  FatiaoTarget,
+  FatiaoIntent,
+  FatiaoProgress,
+  FatiaoProjectRef,
 } from "@t3tools/shared/fatiaoStorage";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, T, Var } from "gt-react";
 import {
-  CircleCheckIcon,
-  Columns3Icon,
-  CornerDownLeftIcon,
+  ChevronRightIcon,
+  CircleDotIcon,
+  CircleIcon,
+  FileCheck2Icon,
   InboxIcon,
-  LayersIcon,
   LayoutGridIcon,
   ListIcon,
-  OrbitIcon,
-  PlusIcon,
+  MessageSquareTextIcon,
   SearchIcon,
-  ShieldAlertIcon,
+  Settings2Icon,
+  SunIcon,
+  TriangleAlertIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { Alert, AlertDescription } from "../../../components/ui/alert";
 import { Button } from "../../../components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../../../components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../components/ui/input-group";
-import { Kbd } from "../../../components/ui/kbd";
 import {
   Select,
   SelectItem,
@@ -33,56 +44,51 @@ import {
   SelectValue,
 } from "../../../components/ui/select";
 import { SidebarInset } from "../../../components/ui/sidebar";
-import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
+import { Spinner } from "../../../components/ui/spinner";
 import { toastManager } from "../../../components/ui/toast";
 import { stackedThreadToast } from "../../../components/ui/toastHelpers";
-import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
+import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
 import { WorkspacePageHeader } from "../../../components/WorkspacePageHeader";
 import { isElectron } from "../../../env";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
+import { cn } from "../../../lib/utils";
 import { workspaceAreaProps } from "../../../lib/workspaceFocus";
 import { useProjects } from "../../../state/entities";
+import { textDirection } from "../../../textDirection";
+import type { FatiaoGraceEntry } from "../grace";
+import {
+  FATIAO_UNASSIGNED_PROJECT_KEY,
+  buildFatiaoProjectOptions,
+  fatiaoCardOwnership,
+  fatiaoTargetKey,
+  type FatiaoProjectOption,
+} from "../projectOptions";
+import { rankBetween, sortByRank } from "../ranks";
+import type { SpringView } from "../springSearch";
+import {
+  boardColumnOfGroup,
+  isFatiaoEndedGroup,
+  isFatiaoMineGroup,
+  isPlannedForTodayOrOverdue,
+  type FatiaoBoardColumn,
+  type FatiaoCardStatus,
+} from "../status";
+import { useFatiaoStore, type FatiaoDispatchResult, type FatiaoUndoSnapshot } from "../store";
+import { useFatiaoCardStatuses } from "../useFatiao";
+import { useLocalTodayIso } from "../useLocalToday";
+import { CoilIcon } from "./CoilIcon";
 import { FatiaoBoard } from "./FatiaoBoard";
-import { FatiaoDataSetup } from "./FatiaoDataSetup";
 import { FatiaoDetailSheet } from "./FatiaoDetailSheet";
 import { FatiaoDispatchDialog } from "./FatiaoDispatchDialog";
 import { FatiaoList, type FatiaoListGroup } from "./FatiaoList";
-import { rankBetween, sortByRank } from "../ranks";
-import type { FatiaoBoardLane, FatiaoCardStatus } from "../status";
-import { isFatiaoMineGroup } from "../status";
-import { useFatiaoCardStatuses } from "../useFatiao";
-import { useFatiaoStore } from "../store";
-import type { FatiaoDispatchResult } from "../store";
-import type { SpringView } from "../springSearch";
+import { FatiaoQuickComposer } from "./FatiaoQuickComposer";
+import { FatiaoSettingsDialog } from "./FatiaoSettingsDialog";
 
-function targetKey(environmentId: string, projectId: string): string {
-  return JSON.stringify([environmentId, projectId]);
-}
+const OPEN_OVERLAY_SELECTOR =
+  '[data-slot="dialog-popup"], [data-slot="sheet-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]';
 
-function parseTargetKey(
-  key: string,
-): { environmentId: EnvironmentId; projectId: ProjectId } | null {
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
-      return null;
-    }
-    return {
-      environmentId: parsed[0] as EnvironmentId,
-      projectId: parsed[1] as ProjectId,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function cardTarget(card: FatiaoCard): FatiaoTarget | null {
-  return card.pendingDispatch?.target ?? card.target;
-}
-
-function cardProjectKey(card: FatiaoCard): string {
-  const target = cardTarget(card);
-  return target === null ? "unassigned" : targetKey(target.environmentId, target.projectId);
+function hasOpenOverlay(): boolean {
+  return document.querySelector(OPEN_OVERLAY_SELECTOR) !== null;
 }
 
 function sortByActivity(records: ReadonlyArray<FatiaoCardRecord>): ReadonlyArray<FatiaoCardRecord> {
@@ -93,174 +99,341 @@ function sortByActivity(records: ReadonlyArray<FatiaoCardRecord>): ReadonlyArray
   );
 }
 
+function isManualMoveableStatus(status: FatiaoCardStatus): boolean {
+  return status.group === "todo" || status.group === "in_progress";
+}
+
 function NavTabs(props: {
   readonly view: SpringView;
+  readonly openCount: number;
   readonly mineCount: number;
   readonly onViewChange: (view: SpringView) => void;
-  readonly narrow?: boolean;
 }) {
   const gt = useGT();
-  const items: ReadonlyArray<{
+  const tabs: ReadonlyArray<{
     readonly key: SpringView;
-    readonly label: React.ReactNode;
-    readonly icon: React.ReactNode;
+    readonly label: ReactNode;
+    readonly count?: number;
+    readonly primaryBadge?: boolean;
   }> = [
-    {
-      key: "board",
-      label: <T>看板</T>,
-      icon: <Columns3Icon aria-hidden className="size-3.5" />,
-    },
-    {
-      key: "mine",
-      label: <T>等我</T>,
-      icon: <InboxIcon aria-hidden className="size-3.5" />,
-    },
-    {
-      key: "done",
-      label: <T>已完成</T>,
-      icon: <CircleCheckIcon aria-hidden className="size-3.5" />,
-    },
+    { key: "tasks", label: <T>我的事项</T>, count: props.openCount },
+    { key: "mine", label: <T>等我</T>, count: props.mineCount, primaryBadge: true },
+    { key: "ended", label: <T>已结束</T> },
   ];
   return (
-    <nav
-      aria-label={gt`视图`}
-      className={
-        props.narrow ? "grid grid-cols-3 gap-1 rounded-lg bg-muted p-1" : "flex items-center gap-1"
-      }
-    >
-      {items.map((item) => (
-        <Button
-          key={item.key}
-          type="button"
-          size="sm"
-          variant={props.view === item.key ? "secondary" : "ghost"}
-          aria-current={props.view === item.key ? "page" : undefined}
-          onClick={() => props.onViewChange(item.key)}
-        >
-          {item.icon}
-          {item.label}
-          {item.key === "mine" && props.mineCount > 0 ? (
-            <span className="min-w-4 rounded bg-primary/15 px-1 text-2xs font-semibold tabular-nums text-primary">
-              {props.mineCount}
-            </span>
-          ) : null}
-        </Button>
-      ))}
+    <nav aria-label={gt`视图`} className="flex min-w-0 items-center gap-0.5">
+      {tabs.map((tab) => {
+        const active = props.view === tab.key;
+        const showCount = tab.count !== undefined && tab.count > 0;
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            aria-current={active ? "page" : undefined}
+            onClick={() => props.onViewChange(tab.key)}
+            className={cn(
+              "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              active
+                ? "bg-accent/70 text-foreground"
+                : "text-muted-foreground hover:bg-accent/40 hover:text-foreground",
+            )}
+          >
+            <span>{tab.label}</span>
+            {showCount ? (
+              tab.primaryBadge === true ? (
+                <span className="min-w-4 rounded bg-primary/15 px-1 text-center text-2xs font-semibold tabular-nums text-primary">
+                  {tab.count}
+                </span>
+              ) : (
+                <span className="text-2xs tabular-nums text-muted-foreground">{tab.count}</span>
+              )
+            ) : null}
+          </button>
+        );
+      })}
     </nav>
   );
 }
 
-export function SpringPage(props: {
+function FilterPill(props: {
+  readonly active: boolean;
+  readonly count: number;
+  readonly label: ReactNode;
+  readonly icon?: ReactNode;
+  readonly tone?: "default" | "warning";
+  readonly onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={props.active}
+      onClick={props.onClick}
+      className={cn(
+        "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        props.active
+          ? props.tone === "warning"
+            ? "border-warning/30 bg-warning/15 text-warning-foreground"
+            : "border-border/70 bg-accent/70 text-foreground"
+          : "border-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground",
+      )}
+    >
+      {props.icon}
+      <span>{props.label}</span>
+      <span className="text-2xs tabular-nums opacity-70">{props.count}</span>
+    </button>
+  );
+}
+
+function ProjectSelectValue({ option }: { readonly option: FatiaoProjectOption | null }) {
+  if (option === null || option.isUnassigned) {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        <span
+          aria-hidden
+          className={cn(
+            "inline-block size-1.5 shrink-0 rounded-full bg-current",
+            option?.colorClassName ?? "text-muted-foreground/60",
+          )}
+        />
+        <span className="truncate">
+          <T>未分配</T>
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span
+        aria-hidden
+        className={cn(
+          "inline-block size-1.5 shrink-0 rounded-full bg-current",
+          option.colorClassName,
+        )}
+      />
+      <span className="truncate" dir={textDirection(option.label) ?? "auto"}>
+        {option.label}
+      </span>
+    </span>
+  );
+}
+
+export interface SpringPageProps {
   readonly view: SpringView;
   readonly onViewChange: (view: SpringView) => void;
-}) {
+}
+
+export function SpringPage(props: SpringPageProps) {
+  return <FatiaoPageContent key={props.view} {...props} />;
+}
+
+function FatiaoPageContent(props: SpringPageProps) {
   const gt = useGT();
   const navigate = useNavigate();
   const projects = useProjects();
+  const todayIso = useLocalTodayIso();
+  const isNarrow = useMediaQuery("(width <= 660px)");
+
   const config = useFatiaoStore((state) => state.config);
+  const storageMode = useFatiaoStore((state) => state.storageMode);
+  const configStatus = useFatiaoStore((state) => state.configStatus);
+  const configError = useFatiaoStore((state) => state.configError);
+  const scanError = useFatiaoStore((state) => state.scanError);
+  const issues = useFatiaoStore((state) => state.issues);
+  const metaIssue = useFatiaoStore((state) => state.metaIssue);
+  const pendingCaptures = useFatiaoStore((state) => state.pendingCaptures);
   const cards = useFatiaoStore((state) => state.cards);
   const layout = useFatiaoStore((state) => state.layout);
-  const setLayout = useFatiaoStore((state) => state.setLayout);
   const pendingQuickInput = useFatiaoStore((state) => state.pendingQuickInput);
+  const setLayout = useFatiaoStore((state) => state.setLayout);
   const setPendingQuickInput = useFatiaoStore((state) => state.setPendingQuickInput);
   const captureQuickIdea = useFatiaoStore((state) => state.captureQuickIdea);
-  const moveCard = useFatiaoStore((state) => state.moveCard);
-  const arrangeLane = useFatiaoStore((state) => state.arrangeLane);
+  const completeCardManually = useFatiaoStore((state) => state.completeCardManually);
+  const cancelCard = useFatiaoStore((state) => state.cancelCard);
+  const undoCardDecision = useFatiaoStore((state) => state.undoCardDecision);
+  const setCardProgress = useFatiaoStore((state) => state.setCardProgress);
+  const arrangeProgressGroup = useFatiaoStore((state) => state.arrangeProgressGroup);
+  const setCardProject = useFatiaoStore((state) => state.setCardProject);
+  const setCardPlannedDate = useFatiaoStore((state) => state.setCardPlannedDate);
+  const setCardManualOnly = useFatiaoStore((state) => state.setCardManualOnly);
   const deleteCard = useFatiaoStore((state) => state.deleteCard);
   const restoreDeletedCard = useFatiaoStore((state) => state.restoreDeletedCard);
+  const reopenCard = useFatiaoStore((state) => state.reopenCard);
+  const savePendingCapture = useFatiaoStore((state) => state.savePendingCapture);
   const { statuses, shellsByCardId } = useFatiaoCardStatuses();
-  const isNarrow = useMediaQuery("(width <= 660px)");
+
   const [projectFilter, setProjectFilter] = useState("all");
-  const [selectedMobileLane, setSelectedMobileLane] = useState<FatiaoBoardLane>("idea");
+  const [quickFilter, setQuickFilter] = useState<"all" | "today" | "unassigned">("all");
+  const [composerToday, setComposerToday] = useState(false);
+  const [composerProjectOverride, setComposerProjectOverride] = useState<string | null>(null);
+  const [quickText, setQuickText] = useState(pendingQuickInput);
+  const [splitCandidates, setSplitCandidates] = useState<ReadonlyArray<string> | null>(null);
+  const [selectedMobileLane, setSelectedMobileLane] = useState<FatiaoBoardColumn>("todo");
   const [detailCardId, setDetailCardId] = useState<string | null>(null);
   const [detailInitialEditing, setDetailInitialEditing] = useState(false);
-  const [dispatchCardId, setDispatchCardId] = useState<string | null>(null);
-  const [quickText, setQuickText] = useState(pendingQuickInput);
-  const [splitCandidates, setSplitCandidates] = useState<{
-    readonly lines: ReadonlyArray<string>;
+  const [dispatchRequest, setDispatchRequest] = useState<{
+    readonly cardId: string;
+    readonly initialIntent?: FatiaoIntent;
+    readonly adoptedPlan?: FatiaoAdoptedPlan | null;
   } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [endedFilter, setEndedFilter] = useState<"completed" | "cancelled" | "all">("completed");
   const [doneQuery, setDoneQuery] = useState("");
+  const [graceEntries, setGraceEntries] = useState<Readonly<Record<string, FatiaoGraceEntry>>>({});
+  const [pendingBusy, setPendingBusy] = useState(false);
   const quickInputRef = useRef<HTMLInputElement>(null);
+  const graceTimersRef = useRef<Map<string, number>>(new Map());
+  const graceSeqRef = useRef(0);
 
-  const projectOptions = (() => {
-    const byKey = new Map<string, { readonly key: string; readonly title: string }>();
-    for (const project of projects) {
-      if (project.archivedAt !== null || project.isScratch === true) continue;
+  const dispatchOpen = dispatchRequest !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending in-place undo timers when the Fatiao page unmounts
+  useEffect(() => {
+    const timers = graceTimersRef.current;
+    return () => {
+      for (const timeoutId of timers.values()) window.clearTimeout(timeoutId);
+      timers.clear();
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds the inline slash shortcut while the tasks view and no overlay owns focus
+  useEffect(() => {
+    if (props.view !== "tasks") return;
+    const onKeyDown = (event: KeyboardEvent) => {
       if (
-        config !== null &&
-        project.environmentId === config.environmentId &&
-        project.id === config.projectId
+        event.key !== "/" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
       ) {
-        continue;
+        return;
       }
-      byKey.set(targetKey(project.environmentId, project.id), {
-        key: targetKey(project.environmentId, project.id),
-        title: project.title,
-      });
-    }
-    for (const record of Object.values(cards)) {
-      if (record.card.deletedAt !== null) continue;
-      const target = cardTarget(record.card);
-      if (target === null) continue;
-      const key = targetKey(target.environmentId, target.projectId);
-      if (byKey.has(key)) continue;
-      byKey.set(key, {
-        key,
-        title:
-          projects.find(
-            (project) =>
-              project.environmentId === target.environmentId && project.id === target.projectId,
-          )?.title ??
-          target.projectTitle ??
-          String(target.projectId),
-      });
-    }
-    return [...byKey.values()].sort((left, right) => left.title.localeCompare(right.title));
-  })();
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      if (detailCardId !== null || dispatchOpen || settingsOpen || hasOpenOverlay()) return;
+      event.preventDefault();
+      quickInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [props.view, detailCardId, dispatchOpen, settingsOpen]);
+
+  const storageConfigIssue =
+    (storageMode === "file_dir" && config === null) ||
+    configStatus === "error" ||
+    configStatus === "need_reselect" ||
+    configStatus === "no_permission" ||
+    configStatus === "offline";
+  const hasConfigAlert =
+    storageConfigIssue || metaIssue !== null || issues.length > 0 || scanError !== null;
+  const hasStorageIssue = hasConfigAlert || pendingCaptures.length > 0;
+
+  const allCards = Object.values(cards);
+  const filterProjectOptions = buildFatiaoProjectOptions({
+    projects,
+    cards: allCards.map((record) => record.card),
+    config,
+    includeReferenced: true,
+    includeUnassigned: true,
+  });
+  const activeProjectOptions = buildFatiaoProjectOptions({
+    projects,
+    config,
+    includeUnassigned: true,
+  });
   const activeFilter =
     projectFilter === "all" ||
     projectFilter === "unassigned" ||
-    projectOptions.some((option) => option.key === projectFilter)
+    filterProjectOptions.some((option) => option.key === projectFilter)
       ? projectFilter
       : "all";
-
-  const activeCards = Object.values(cards).filter((record) => record.card.deletedAt === null);
-  const filteredCards = activeCards.filter((record) =>
+  const selectedProjectOption =
     activeFilter === "all"
-      ? true
-      : activeFilter === "unassigned"
-        ? cardProjectKey(record.card) === "unassigned"
-        : cardProjectKey(record.card) === activeFilter,
-  );
-  const filteredMineCount = filteredCards.filter((record) => {
+      ? null
+      : (filterProjectOptions.find((option) => option.key === activeFilter) ?? null);
+
+  const projectFilteredCards = allCards.filter((record) => {
+    const card = record.card;
+    if (card.deletedAt !== null) return false;
+    if (activeFilter === "all") return true;
+    const owner = fatiaoCardOwnership(card);
+    if (activeFilter === "unassigned") return owner === null;
+    return owner !== null && fatiaoTargetKey(owner) === activeFilter;
+  });
+  const projectOpenCards = projectFilteredCards.filter((record) => {
+    const status = statuses.get(record.card.id);
+    return status !== undefined && !isFatiaoEndedGroup(status.group);
+  });
+  const projectMineCount = projectFilteredCards.filter((record) => {
     const status = statuses.get(record.card.id);
     return status !== undefined && isFatiaoMineGroup(status.group);
   }).length;
+  const openCount = projectOpenCards.length;
+  const todayCount = projectOpenCards.filter((record) =>
+    isPlannedForTodayOrOverdue(record.card, todayIso),
+  ).length;
+  const unassignedCount = projectOpenCards.filter(
+    (record) => fatiaoCardOwnership(record.card) === null,
+  ).length;
+  const canFilterUnassigned = activeFilter === "all" || activeFilter === "unassigned";
+  const effectiveQuickFilter =
+    quickFilter === "unassigned" && !canFilterUnassigned ? "all" : quickFilter;
+  const quickFilteredOpenCards =
+    effectiveQuickFilter === "all"
+      ? projectOpenCards
+      : effectiveQuickFilter === "today"
+        ? projectOpenCards.filter((record) => isPlannedForTodayOrOverdue(record.card, todayIso))
+        : projectOpenCards.filter((record) => fatiaoCardOwnership(record.card) === null);
 
   const lanes = (() => {
-    const groups: {
-      idea: FatiaoCardRecord[];
-      ready: FatiaoCardRecord[];
-      working: FatiaoCardRecord[];
-      mine: FatiaoCardRecord[];
-    } = { idea: [], ready: [], working: [], mine: [] };
-    for (const record of filteredCards) {
+    const columns: Record<FatiaoBoardColumn, FatiaoCardRecord[]> = {
+      todo: [],
+      in_progress: [],
+      mine: [],
+    };
+    for (const record of quickFilteredOpenCards) {
       const status = statuses.get(record.card.id);
       if (status === undefined) continue;
-      if (status.group === "idea") groups.idea.push(record);
-      else if (status.group === "ready") groups.ready.push(record);
-      else if (status.group === "working") groups.working.push(record);
-      else if (isFatiaoMineGroup(status.group)) groups.mine.push(record);
+      const column = boardColumnOfGroup(status.group);
+      if (column === null) continue;
+      columns[column].push(record);
     }
+    const manualInProgress = columns.in_progress.filter(
+      (record) => record.card.activeAttempt === null && record.card.pendingDispatch === null,
+    );
+    const activeInProgress = columns.in_progress.filter(
+      (record) => !(record.card.activeAttempt === null && record.card.pendingDispatch === null),
+    );
+    const minePriority: Record<string, number> = { action: 0, abnormal: 1, review: 2 };
     return {
-      idea: sortByRank(groups.idea.map((record) => record.card))
-        .map((card) => cards[card.id]!)
-        .filter((record) => record !== undefined),
-      ready: sortByRank(groups.ready.map((record) => record.card))
-        .map((card) => cards[card.id]!)
-        .filter((record) => record !== undefined),
-      working: sortByActivity(groups.working),
-      mine: sortByActivity(groups.mine),
+      todo: sortByRank(columns.todo.map((record) => record.card))
+        .map((card) => cards[card.id])
+        .filter((record): record is FatiaoCardRecord => record !== undefined),
+      in_progress: [
+        ...sortByRank(manualInProgress.map((record) => record.card))
+          .map((card) => cards[card.id])
+          .filter((record): record is FatiaoCardRecord => record !== undefined),
+        ...sortByActivity(activeInProgress),
+      ],
+      mine: [...columns.mine].sort((left, right) => {
+        const leftGroup = statuses.get(left.card.id)?.group ?? "review";
+        const rightGroup = statuses.get(right.card.id)?.group ?? "review";
+        return (
+          (minePriority[leftGroup] ?? 2) - (minePriority[rightGroup] ?? 2) ||
+          right.card.updatedAt.localeCompare(left.card.updatedAt) ||
+          left.card.id.localeCompare(right.card.id)
+        );
+      }),
     };
   })();
 
@@ -270,7 +443,7 @@ export function SpringPage(props: {
       review: [],
       abnormal: [],
     };
-    for (const record of filteredCards) {
+    for (const record of projectFilteredCards) {
       const status = statuses.get(record.card.id);
       if (
         status?.group === "action" ||
@@ -280,26 +453,59 @@ export function SpringPage(props: {
         byGroup[status.group].push(record);
       }
     }
-    return byGroup;
+    return {
+      action: sortByActivity(byGroup.action),
+      abnormal: sortByActivity(byGroup.abnormal),
+      review: sortByActivity(byGroup.review),
+    };
   })();
 
-  const doneCards = (() => {
-    const query = doneQuery.trim().toLocaleLowerCase();
-    return sortByRank(
-      filteredCards
-        .filter((record) => statuses.get(record.card.id)?.group === "done")
-        .map((record) => record.card),
-    )
-      .filter((card) => {
-        if (query.length === 0) return true;
-        const decision = card.decision;
-        return [card.title, card.body, card.acceptance, decision?.scope, decision?.delivery]
-          .filter((value): value is string => typeof value === "string")
-          .some((value) => value.toLocaleLowerCase().includes(query));
-      })
-      .map((card) => cards[card.id]!)
-      .filter((record) => record !== undefined);
-  })();
+  const endedRecords = projectFilteredCards.filter((record) => {
+    const status = statuses.get(record.card.id);
+    return status !== undefined && isFatiaoEndedGroup(status.group);
+  });
+  const endedCompleted = endedRecords.filter(
+    (record) => statuses.get(record.card.id)?.group === "completed",
+  );
+  const endedCancelled = endedRecords.filter(
+    (record) => statuses.get(record.card.id)?.group === "cancelled",
+  );
+  const doneQueryNormalized = doneQuery.trim().toLocaleLowerCase();
+  const doneCards = (
+    endedFilter === "completed"
+      ? endedCompleted
+      : endedFilter === "cancelled"
+        ? endedCancelled
+        : [...endedCompleted, ...endedCancelled]
+  )
+    .filter((record) => {
+      if (doneQueryNormalized.length === 0) return true;
+      const card = record.card;
+      const decision = card.decision;
+      const decisionText =
+        decision === null
+          ? []
+          : decision.kind === "accepted"
+            ? [decision.scope, decision.delivery]
+            : decision.kind === "completed"
+              ? [decision.note ?? ""]
+              : [decision.reason ?? ""];
+      return [card.title, card.body, card.acceptance, ...decisionText]
+        .filter((value): value is string => typeof value === "string")
+        .some((value) => value.toLocaleLowerCase().includes(doneQueryNormalized));
+    })
+    .sort((left, right) => {
+      const leftAt = left.card.decision?.at ?? left.card.updatedAt;
+      const rightAt = right.card.decision?.at ?? right.card.updatedAt;
+      return rightAt.localeCompare(leftAt) || right.card.id.localeCompare(left.card.id);
+    });
+
+  const graceList = Object.values(graceEntries);
+  const composerProjectValue =
+    composerProjectOverride ??
+    (activeFilter === "all" || activeFilter === "unassigned"
+      ? FATIAO_UNASSIGNED_PROJECT_KEY
+      : activeFilter);
 
   const showToast = (
     type: "info" | "success" | "warning" | "error",
@@ -327,45 +533,145 @@ export function SpringPage(props: {
     setDetailCardId(cardId);
   };
 
-  const handlePrimaryAction = (card: FatiaoCard, status: FatiaoCardStatus) => {
-    if (status.group === "idea") {
-      openCard(card.id, true);
-      return;
+  const clearGraceTimer = (cardId: string) => {
+    const timeoutId = graceTimersRef.current.get(cardId);
+    if (timeoutId !== undefined) {
+      window.clearTimeout(timeoutId);
+      graceTimersRef.current.delete(cardId);
     }
-    if (status.group === "ready") {
-      if (card.pendingDraft !== null) {
-        void navigate({
-          to: "/draft/$draftId",
-          params: { draftId: card.pendingDraft.draftId },
-        });
-        return;
-      }
-      setDispatchCardId(card.id);
-      return;
-    }
-    if (status.group === "action") {
-      const environmentId = card.activeAttempt?.environmentId ?? card.threadBinding?.environmentId;
-      const threadId = card.activeAttempt?.threadId ?? card.threadBinding?.threadId;
-      if (environmentId !== undefined && threadId !== undefined) {
-        openThread(environmentId, threadId);
-        return;
-      }
-    }
-    openCard(card.id);
   };
 
-  const handleOpenThread = (card: FatiaoCard) => {
-    const environmentId =
-      card.activeAttempt?.environmentId ??
-      card.threadBinding?.environmentId ??
-      card.pendingDispatch?.target.environmentId;
-    const threadId =
-      card.activeAttempt?.threadId ??
-      card.threadBinding?.threadId ??
-      card.pendingDispatch?.threadId;
-    if (environmentId !== undefined && threadId !== undefined) {
-      openThread(environmentId, threadId);
-    }
+  const removeGraceEntry = (cardId: string) => {
+    clearGraceTimer(cardId);
+    setGraceEntries((current) => {
+      if (current[cardId] === undefined) return current;
+      const next = { ...current };
+      delete next[cardId];
+      return next;
+    });
+  };
+
+  const addGraceEntry = (input: {
+    readonly card: FatiaoCard;
+    readonly status: FatiaoCardStatus;
+    readonly kind: "completed" | "cancelled";
+    readonly undoSnapshot: FatiaoUndoSnapshot;
+  }) => {
+    const cardId = input.card.id;
+    clearGraceTimer(cardId);
+    graceSeqRef.current += 1;
+    const entryId = graceSeqRef.current;
+    const entry: FatiaoGraceEntry = {
+      entryId,
+      cardId,
+      card: input.card,
+      status: input.status,
+      kind: input.kind,
+      undoSnapshot: input.undoSnapshot,
+    };
+    setGraceEntries((current) => ({ ...current, [cardId]: entry }));
+    const timeoutId = window.setTimeout(() => {
+      graceTimersRef.current.delete(cardId);
+      setGraceEntries((current) => {
+        if (current[cardId]?.entryId !== entryId) return current;
+        const next = { ...current };
+        delete next[cardId];
+        return next;
+      });
+    }, 3_500);
+    graceTimersRef.current.set(cardId, timeoutId);
+  };
+
+  const handleCompleteCard = (cardId: string) => {
+    const record = useFatiaoStore.getState().cards[cardId];
+    const snapshotStatus = statuses.get(cardId);
+    if (record === undefined || snapshotStatus === undefined) return;
+    const snapshotCard = record.card;
+    void completeCardManually(cardId).then((result) => {
+      if (!result.ok) {
+        showToast("error", gt`还不能完成`, result.message);
+        return;
+      }
+      if (props.view === "tasks" || props.view === "mine") {
+        addGraceEntry({
+          card: snapshotCard,
+          status: snapshotStatus,
+          kind: "completed",
+          undoSnapshot: result.undoSnapshot,
+        });
+      } else {
+        showToast("success", gt`已完成`, snapshotCard.title);
+      }
+    });
+  };
+
+  const handleCancelCard = (cardId: string) => {
+    const record = useFatiaoStore.getState().cards[cardId];
+    const snapshotStatus = statuses.get(cardId);
+    if (record === undefined || snapshotStatus === undefined) return;
+    const snapshotCard = record.card;
+    void cancelCard(cardId).then((result) => {
+      if (!result.ok) {
+        showToast("error", gt`还不能取消`, result.message);
+        return;
+      }
+      if (props.view === "tasks" || props.view === "mine") {
+        addGraceEntry({
+          card: snapshotCard,
+          status: snapshotStatus,
+          kind: "cancelled",
+          undoSnapshot: result.undoSnapshot,
+        });
+      } else {
+        showToast("success", gt`已取消`, snapshotCard.title);
+      }
+    });
+  };
+
+  const handleUndoGrace = (cardId: string) => {
+    const entry = graceEntries[cardId];
+    if (entry === undefined) return;
+    void undoCardDecision(cardId, entry.undoSnapshot).then((result) => {
+      removeGraceEntry(cardId);
+      if (!result.ok) {
+        showToast("error", gt`撤销失败`, result.message);
+      }
+    });
+  };
+
+  const handleSetProgress = (cardId: string, progress: FatiaoProgress, rank?: number) => {
+    void setCardProgress(cardId, progress, rank).then((result) => {
+      if (!result.ok) showToast("error", gt`保存进度失败`, result.message);
+    });
+  };
+
+  const handleSetPlannedDate = (cardId: string, plannedDate: string | null) => {
+    void setCardPlannedDate(cardId, plannedDate).then((result) => {
+      if (!result.ok) showToast("error", gt`保存计划失败`, result.message);
+    });
+  };
+
+  const handleSetProject = (cardId: string, project: FatiaoProjectRef | null) => {
+    void setCardProject(cardId, project).then((result) => {
+      if (!result.ok) showToast("error", gt`更改项目失败`, result.message);
+    });
+  };
+
+  const handleSetManualOnly = (cardId: string, manualOnly: boolean) => {
+    void setCardManualOnly(cardId, manualOnly).then((result) => {
+      if (!result.ok) showToast("error", gt`保存设置失败`, result.message);
+    });
+  };
+
+  const handleReopen = (cardId: string) => {
+    const card = useFatiaoStore.getState().cards[cardId]?.card;
+    void reopenCard(cardId).then((result) => {
+      if (!result.ok) {
+        showToast("error", gt`重开失败`, result.message);
+        return;
+      }
+      showToast("success", gt`已重开`, card?.title);
+    });
   };
 
   const handleDelete = (cardId: string) => {
@@ -401,45 +707,59 @@ export function SpringPage(props: {
     });
   };
 
-  const commitLaneOrder = (cardId: string, lane: FatiaoLane, newOrder: ReadonlyArray<string>) => {
-    const index = newOrder.indexOf(cardId);
-    if (index === -1) return;
-    const previous = index > 0 ? cards[newOrder[index - 1]!] : undefined;
-    const next = index < newOrder.length - 1 ? cards[newOrder[index + 1]!] : undefined;
-    const rank = rankBetween(previous?.card.rank ?? null, next?.card.rank ?? null);
-    if (rank === null) {
-      void arrangeLane(lane, newOrder).then((result) => {
-        if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
-      });
+  const handleOpenThread = (card: FatiaoCard) => {
+    const environmentId =
+      card.activeAttempt?.environmentId ??
+      card.threadBinding?.environmentId ??
+      card.pendingDispatch?.target.environmentId;
+    const threadId =
+      card.activeAttempt?.threadId ??
+      card.threadBinding?.threadId ??
+      card.pendingDispatch?.threadId;
+    if (environmentId !== undefined && threadId !== undefined) {
+      openThread(environmentId, threadId);
+    }
+  };
+
+  const handlePrimaryAction = (card: FatiaoCard, status: FatiaoCardStatus) => {
+    if (status.group === "todo") {
+      if (card.pendingDraft !== null) {
+        void navigate({
+          to: "/draft/$draftId",
+          params: { draftId: card.pendingDraft.draftId },
+        });
+        return;
+      }
+      openCard(card.id);
       return;
     }
-    void moveCard(cardId, lane, rank).then((result) => {
-      if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
+    if (status.group === "in_progress" || status.group === "working") {
+      openCard(card.id);
+      return;
+    }
+    if (status.group === "action") {
+      const environmentId = card.activeAttempt?.environmentId ?? card.threadBinding?.environmentId;
+      const threadId = card.activeAttempt?.threadId ?? card.threadBinding?.threadId;
+      if (environmentId !== undefined && threadId !== undefined) {
+        openThread(environmentId, threadId);
+        return;
+      }
+    }
+    openCard(card.id);
+  };
+
+  const handleDispatch = (
+    cardId: string,
+    options?: {
+      readonly initialIntent?: FatiaoIntent;
+      readonly adoptedPlan?: FatiaoAdoptedPlan | null;
+    },
+  ) => {
+    setDispatchRequest({
+      cardId,
+      ...(options?.initialIntent === undefined ? {} : { initialIntent: options.initialIntent }),
+      ...(options?.adoptedPlan === undefined ? {} : { adoptedPlan: options.adoptedPlan }),
     });
-  };
-
-  const moveByMenu = (cardId: string, direction: -1 | 1) => {
-    const card = cards[cardId]?.card;
-    if (card === undefined) return;
-    if (card.lane !== "idea" && card.lane !== "ready") return;
-    const lane = card.lane;
-    const current = (lane === "idea" ? lanes.idea : lanes.ready).map((record) => record.card.id);
-    const index = current.indexOf(cardId);
-    const targetIndex = index + direction;
-    if (index === -1 || targetIndex < 0 || targetIndex >= current.length) return;
-    const next = [...current];
-    const [moved] = next.splice(index, 1);
-    if (moved === undefined) return;
-    next.splice(targetIndex, 0, moved);
-    commitLaneOrder(cardId, lane, next);
-  };
-
-  const moveToLaneByMenu = (cardId: string, targetLane: FatiaoLane) => {
-    const card = cards[cardId]?.card;
-    if (card === undefined || card.lane === targetLane) return;
-    const targetRecords = targetLane === "idea" ? lanes.idea : lanes.ready;
-    const next = [...targetRecords.map((record) => record.card.id), cardId];
-    commitLaneOrder(cardId, targetLane, next);
   };
 
   const handleDispatchFinished = (cardId: string, result: FatiaoDispatchResult) => {
@@ -483,37 +803,74 @@ export function SpringPage(props: {
     showToast("error", gt`派发失败`, result.message);
   };
 
-  const submitQuick = (split: boolean) => {
-    const lines = split && splitCandidates !== null ? splitCandidates.lines : undefined;
-    const value = quickText.trim();
-    if ((lines === undefined || lines.length === 0) && value.length === 0) return;
-    let target: FatiaoTarget | null = null;
-    if (activeFilter !== "all" && activeFilter !== "unassigned") {
-      const parsed = parseTargetKey(activeFilter);
-      if (parsed !== null) {
-        const project = projects.find(
-          (candidate) =>
-            candidate.environmentId === parsed.environmentId && candidate.id === parsed.projectId,
-        );
-        target = {
-          environmentId: parsed.environmentId,
-          projectId: parsed.projectId,
-          ...(project ? { projectTitle: project.title } : {}),
-        };
-      }
+  const commitProgressOrder = (
+    cardId: string,
+    progress: FatiaoProgress,
+    newOrder: ReadonlyArray<string>,
+  ) => {
+    const index = newOrder.indexOf(cardId);
+    if (index === -1) return;
+    const previous = index > 0 ? cards[newOrder[index - 1]!] : undefined;
+    const next = index < newOrder.length - 1 ? cards[newOrder[index + 1]!] : undefined;
+    const rank = rankBetween(previous?.card.rank ?? null, next?.card.rank ?? null);
+    if (rank === null) {
+      void arrangeProgressGroup(progress, newOrder).then((result) => {
+        if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
+      });
+      return;
     }
+    void setCardProgress(cardId, progress, rank).then((result) => {
+      if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
+    });
+  };
+
+  const handleMoveRelative = (cardId: string, direction: -1 | 1) => {
+    const status = statuses.get(cardId);
+    const card = cards[cardId]?.card;
+    if (status === undefined || card === undefined || !isManualMoveableStatus(status)) return;
+    const progress: FatiaoProgress = status.group === "in_progress" ? "in_progress" : "todo";
+    const groupRecords =
+      progress === "todo"
+        ? lanes.todo
+        : lanes.in_progress.filter(
+            (record) => record.card.activeAttempt === null && record.card.pendingDispatch === null,
+          );
+    const current = groupRecords.map((record) => record.card.id);
+    const index = current.indexOf(cardId);
+    const targetIndex = index + direction;
+    if (index === -1 || targetIndex < 0 || targetIndex >= current.length) return;
+    const next = [...current];
+    const [moved] = next.splice(index, 1);
+    if (moved === undefined) return;
+    next.splice(targetIndex, 0, moved);
+    commitProgressOrder(cardId, progress, next);
+  };
+
+  const submitQuick = (input: {
+    readonly text: string;
+    readonly lines?: ReadonlyArray<string>;
+  }) => {
+    const lines = input.lines !== undefined && input.lines.length > 0 ? input.lines : undefined;
+    const value = input.text.trim();
+    if (lines === undefined && value.length === 0) return;
+    const composerProject =
+      activeProjectOptions.find((option) => option.key === composerProjectValue) ??
+      activeProjectOptions.find((option) => option.isUnassigned);
     void captureQuickIdea({
       text: value,
-      target,
+      project: composerProject?.ref ?? null,
+      plannedDate: composerToday ? todayIso : null,
       ...(lines === undefined ? {} : { lines }),
     }).then((result) => {
       if (!result.ok) {
         const remaining = result.remainingText ?? value;
         setQuickText(remaining);
         setPendingQuickInput(remaining);
-        setSplitCandidates(
-          remaining.includes("\n") ? { lines: remaining.split(/\r?\n/).filter(Boolean) } : null,
-        );
+        const remainingLines = remaining
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        setSplitCandidates(remainingLines.length > 1 ? remainingLines : null);
         showToast("warning", gt`还没有记下`, result.message);
         quickInputRef.current?.focus();
         return;
@@ -521,390 +878,634 @@ export function SpringPage(props: {
       setQuickText("");
       setSplitCandidates(null);
       setPendingQuickInput("");
+      setComposerProjectOverride(null);
       quickInputRef.current?.focus();
-      if (props.view !== "board") {
-        let toastId: ReturnType<typeof toastManager.add> | undefined;
-        toastId = toastManager.add(
-          stackedThreadToast({
-            type: "success",
-            title: gt`已记下`,
-            description: gt`新卡片在「想法」里。`,
-            timeout: 6_000,
-            actionProps: {
-              children: gt`去查看看板`,
-              onClick: () => {
-                props.onViewChange("board");
-                if (toastId !== undefined) toastManager.close(toastId);
-              },
-            },
-          }),
-        );
-      }
     });
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds the page-level slash shortcut to the quick capture input while no input or overlay owns focus
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== "/" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey
-      ) {
-        return;
+  const handleSaveAllPendingCaptures = () => {
+    if (pendingBusy) return;
+    setPendingBusy(true);
+    const queue = [...pendingCaptures];
+    let saved = 0;
+    const failures: string[] = [];
+    const runNext = (index: number): Promise<void> => {
+      const ref = queue[index];
+      if (ref === undefined) {
+        setPendingBusy(false);
+        if (saved > 0) {
+          showToast("success", gt`已保存摘录`, gt`已保存 ${{ count: saved }} 条摘录`);
+        }
+        if (failures.length > 0) {
+          showToast("warning", gt`部分摘录未保存`, failures[0]);
+        }
+        return Promise.resolve();
       }
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
-        return;
-      }
-      if (
-        detailCardId !== null ||
-        dispatchCardId !== null ||
-        document.querySelector(
-          '[data-slot="dialog-popup"], [data-slot="sheet-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]',
-        ) !== null
-      ) {
-        return;
-      }
-      event.preventDefault();
-      quickInputRef.current?.focus();
+      return savePendingCapture(ref).then((result) => {
+        if (result.ok) saved += 1;
+        else failures.push(result.message ?? gt`保存摘录失败`);
+        return runNext(index + 1);
+      });
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detailCardId, dispatchCardId]);
+    void runNext(0);
+  };
 
-  const boardListGroups: ReadonlyArray<FatiaoListGroup> = [
+  const resetFilters = () => {
+    setProjectFilter("all");
+    setQuickFilter("all");
+    setComposerProjectOverride(null);
+  };
+
+  const changeView = (view: SpringView) => {
+    props.onViewChange(view);
+  };
+
+  const openSettings = () => setSettingsOpen(true);
+
+  const listActions = {
+    onOpen: openCard,
+    onPrimaryAction: handlePrimaryAction,
+    onComplete: handleCompleteCard,
+    onMoveRelative: handleMoveRelative,
+    onSetProgress: handleSetProgress,
+    onSetPlannedDate: handleSetPlannedDate,
+    onSetProject: handleSetProject,
+    onSetManualOnly: handleSetManualOnly,
+    onCancel: handleCancelCard,
+    onReopen: handleReopen,
+    onDispatch: handleDispatch,
+    onOpenThread: handleOpenThread,
+    onDelete: handleDelete,
+    onUndoGrace: handleUndoGrace,
+  };
+
+  const taskListGroups: ReadonlyArray<FatiaoListGroup> = (() => {
+    const groups: FatiaoListGroup[] = [];
+    const mineGrace = graceList.filter((entry) => isFatiaoMineGroup(entry.status.group));
+    const inProgressGrace = graceList.filter(
+      (entry) => entry.status.group === "in_progress" || entry.status.group === "working",
+    );
+    const todoGrace = graceList.filter((entry) => entry.status.group === "todo");
+    const visibleMine = lanes.mine.slice(0, 3);
+    if (visibleMine.length > 0 || mineGrace.length > 0) {
+      groups.push({
+        key: "tasks-mine",
+        title: <T>等我处理</T>,
+        count: lanes.mine.length,
+        icon: <MessageSquareTextIcon aria-hidden className="size-3.5 text-warning-foreground" />,
+        headerAction:
+          lanes.mine.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => changeView("mine")}
+              className="inline-flex items-center gap-0.5 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <T>查看全部</T>
+              <ChevronRightIcon aria-hidden className="size-3" />
+            </button>
+          ) : undefined,
+        cards: visibleMine,
+        graceEntries: mineGrace,
+        callout: true,
+        sort: "activity",
+      });
+    }
+    if (lanes.in_progress.length > 0 || inProgressGrace.length > 0) {
+      groups.push({
+        key: "tasks-in-progress",
+        title: <T>进行中</T>,
+        count: lanes.in_progress.length,
+        icon: <CircleDotIcon aria-hidden className="size-3.5 text-success-foreground" />,
+        cards: lanes.in_progress,
+        graceEntries: inProgressGrace,
+        sort: "in-progress",
+      });
+    }
+    if (lanes.todo.length > 0 || todoGrace.length > 0) {
+      const showTodoHeader =
+        lanes.mine.length > 0 ||
+        lanes.in_progress.length > 0 ||
+        mineGrace.length > 0 ||
+        inProgressGrace.length > 0;
+      groups.push({
+        key: "tasks-todo",
+        title: showTodoHeader ? <T>待办</T> : undefined,
+        count: lanes.todo.length,
+        icon: <CircleIcon aria-hidden className="size-3.5 text-muted-foreground" />,
+        cards: lanes.todo,
+        graceEntries: todoGrace,
+        sort: "rank",
+      });
+    }
+    return groups;
+  })();
+
+  const mineListGroups: ReadonlyArray<FatiaoListGroup> = (() => {
+    const groups: FatiaoListGroup[] = [];
+    const actionEntries = mineGroups.action;
+    const abnormalEntries = mineGroups.abnormal;
+    const reviewEntries = mineGroups.review;
+    const actionGrace = graceList.filter((entry) => entry.status.group === "action");
+    const abnormalGrace = graceList.filter((entry) => entry.status.group === "abnormal");
+    const reviewGrace = graceList.filter((entry) => entry.status.group === "review");
+    if (actionEntries.length > 0 || actionGrace.length > 0) {
+      groups.push({
+        key: "mine-action",
+        title: <T>需要操作</T>,
+        count: actionEntries.length,
+        icon: <MessageSquareTextIcon aria-hidden className="size-3.5 text-warning-foreground" />,
+        cards: actionEntries,
+        graceEntries: actionGrace,
+        sort: "activity",
+      });
+    }
+    if (abnormalEntries.length > 0 || abnormalGrace.length > 0) {
+      groups.push({
+        key: "mine-abnormal",
+        title: <T>异常与待核对</T>,
+        count: abnormalEntries.length,
+        icon: <TriangleAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />,
+        cards: abnormalEntries,
+        graceEntries: abnormalGrace,
+        sort: "activity",
+      });
+    }
+    if (reviewEntries.length > 0 || reviewGrace.length > 0) {
+      groups.push({
+        key: "mine-review",
+        title: <T>待决定与验收</T>,
+        count: reviewEntries.length,
+        icon: <FileCheck2Icon aria-hidden className="size-3.5 text-success-foreground" />,
+        cards: reviewEntries,
+        graceEntries: reviewGrace,
+        sort: "activity",
+      });
+    }
+    return groups;
+  })();
+
+  const endedListGroups: ReadonlyArray<FatiaoListGroup> = [
     {
-      key: "idea",
-      title: <T>想法</T>,
-      cards: lanes.idea,
-    },
-    {
-      key: "ready",
-      title: <T>待开工</T>,
-      cards: lanes.ready,
-    },
-    {
-      key: "working",
-      title: <T>进行中</T>,
-      cards: lanes.working,
-    },
-    {
-      key: "mine",
-      title: <T>等我</T>,
-      cards: lanes.mine,
-    },
-  ];
-  const mineListGroups: ReadonlyArray<FatiaoListGroup> = [
-    {
-      key: "action",
-      title: (
-        <span className="inline-flex items-center gap-1.5">
-          <ShieldAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />
-          <T>需要操作</T>
-        </span>
-      ),
-      cards: sortByActivity(mineGroups.action),
-    },
-    {
-      key: "review",
-      title: (
-        <span className="inline-flex items-center gap-1.5">
-          <CircleCheckIcon aria-hidden className="size-3.5 text-success-foreground" />
-          <T>待验收</T>
-        </span>
-      ),
-      cards: sortByActivity(mineGroups.review),
-    },
-    {
-      key: "abnormal",
-      title: (
-        <span className="inline-flex items-center gap-1.5">
-          <ShieldAlertIcon aria-hidden className="size-3.5 text-warning-foreground" />
-          <T>异常</T>
-        </span>
-      ),
-      cards: sortByActivity(mineGroups.abnormal),
-    },
-  ];
-  const doneListGroups: ReadonlyArray<FatiaoListGroup> = [
-    {
-      key: "done",
-      title: <T>已完成</T>,
+      key: "ended",
       cards: doneCards,
+      sort: "none",
     },
   ];
 
   const detailStatus = detailCardId === null ? undefined : statuses.get(detailCardId);
-  const filteredEmpty =
-    filteredCards.length === 0 && activeFilter !== "all" && activeCards.length > 0;
-
-  const listActions = {
-    statuses,
-    shellsByCardId,
-    projects,
-    onOpen: (cardId: string) => openCard(cardId),
-    onPrimaryAction: handlePrimaryAction,
-    onMoveRelative: moveByMenu,
-    onMoveToLane: moveToLaneByMenu,
-    onDispatch: (cardId: string) => setDispatchCardId(cardId),
-    onOpenThread: handleOpenThread,
-    onDelete: handleDelete,
-  };
+  const isBoardView = props.view === "tasks" && layout === "grid";
+  const hasOpenItems = projectOpenCards.length > 0;
 
   return (
     <SidebarInset
-      {...workspaceAreaProps("spring", 1, gt`发条`)}
+      {...workspaceAreaProps("spring", 1, gt`Coil`)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <WorkspacePageHeader electron={isElectron} className="border-b bg-background">
           <div className="flex min-w-0 items-center gap-2">
-            <OrbitIcon aria-hidden className="size-5 shrink-0 text-primary" />
-            <h1 className="text-base font-semibold tracking-tight">
-              <T>发条</T>
+            <CoilIcon aria-hidden className="size-4 shrink-0 text-primary" />
+            <h1 className="text-sm font-semibold tracking-tight">
+              <T>Coil</T>
             </h1>
           </div>
-          <div className="mx-1 hidden h-4 w-px bg-border sm:block" />
-          <div className="hidden sm:flex">
+          <div className="mx-1 hidden h-4 w-px shrink-0 bg-border/70 sm:block" />
+          <div className="hidden min-w-0 sm:flex">
             <NavTabs
               view={props.view}
-              mineCount={filteredMineCount}
-              onViewChange={props.onViewChange}
+              openCount={openCount}
+              mineCount={projectMineCount}
+              onViewChange={changeView}
             />
           </div>
           <div className="min-w-0 flex-1" />
-          <div className="flex min-w-0 items-center gap-1.5">
-            <LayersIcon aria-hidden className="hidden size-4 text-muted-foreground sm:block" />
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5">
             <Select
               value={activeFilter}
               onValueChange={(value) => {
-                if (value !== null) setProjectFilter(value);
+                if (value === null) return;
+                setProjectFilter(value);
+                setComposerProjectOverride(null);
+                if (value !== "all" && value !== "unassigned" && quickFilter === "unassigned") {
+                  setQuickFilter("all");
+                }
               }}
             >
-              <SelectTrigger size="sm" className="w-auto max-w-44" aria-label={gt`筛选项目`}>
+              <SelectTrigger
+                size="sm"
+                className="w-auto max-w-36 sm:max-w-44"
+                aria-label={gt`筛选项目`}
+              >
                 <SelectValue>
-                  {activeFilter === "all"
-                    ? gt`全部项目`
-                    : activeFilter === "unassigned"
-                      ? gt`未分配`
-                      : (projectOptions.find((option) => option.key === activeFilter)?.title ??
-                        gt`全部项目`)}
+                  {activeFilter === "all" ? (
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span
+                        aria-hidden
+                        className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground/50"
+                      />
+                      <span className="truncate">
+                        <T>全部项目</T>
+                      </span>
+                    </span>
+                  ) : (
+                    <ProjectSelectValue option={selectedProjectOption} />
+                  )}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="end">
                 <SelectItem value="all">
-                  <T>全部项目</T>
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span
+                      aria-hidden
+                      className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground/50"
+                    />
+                    <T>全部项目</T>
+                  </span>
                 </SelectItem>
-                <SelectItem value="unassigned">
-                  <T>未分配</T>
-                </SelectItem>
-                {projectOptions.map((option) => (
+                {filterProjectOptions.map((option) => (
                   <SelectItem key={option.key} value={option.key}>
-                    {option.title}
+                    {option.isUnassigned ? (
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          aria-hidden
+                          className="inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+                        />
+                        <T>未分配</T>
+                      </span>
+                    ) : (
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "inline-block size-1.5 shrink-0 rounded-full bg-current",
+                            option.colorClassName,
+                          )}
+                        />
+                        <span className="truncate" dir={textDirection(option.label) ?? "auto"}>
+                          {option.label}
+                        </span>
+                      </span>
+                    )}
                   </SelectItem>
                 ))}
               </SelectPopup>
             </Select>
+            {props.view === "tasks" ? (
+              <ToggleGroup
+                aria-label={gt`布局`}
+                size="sm"
+                value={[layout]}
+                onValueChange={(next) => {
+                  const value = next[0];
+                  if (value === "grid" || value === "list") setLayout(value);
+                }}
+              >
+                <Toggle value="list" aria-label={gt`列表`}>
+                  <ListIcon aria-hidden />
+                  <span className="hidden sm:inline">
+                    <T>列表</T>
+                  </span>
+                </Toggle>
+                <Toggle value="grid" aria-label={gt`看板`}>
+                  <LayoutGridIcon aria-hidden />
+                  <span className="hidden sm:inline">
+                    <T>看板</T>
+                  </span>
+                </Toggle>
+              </ToggleGroup>
+            ) : null}
+            <div className="relative shrink-0">
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={gt`存储与备份设置`}
+                onClick={openSettings}
+              >
+                <Settings2Icon aria-hidden />
+              </Button>
+              {hasStorageIssue ? (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-warning"
+                />
+              ) : null}
+            </div>
           </div>
         </WorkspacePageHeader>
 
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <WorkspacePageContainer width="expanded" className="min-h-full max-w-[1520px] gap-4">
-            <div className="@container flex min-w-0 flex-col gap-4">
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-3 sm:hidden">
-                  <NavTabs
-                    view={props.view}
-                    mineCount={filteredMineCount}
-                    onViewChange={props.onViewChange}
-                    narrow
-                  />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <form
-                    className="flex min-w-0 flex-1 basis-64 items-center gap-2"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      submitQuick(false);
-                    }}
-                  >
-                    <InputGroup size="lg" className="min-w-0 flex-1">
-                      <InputGroupAddon>
-                        <PlusIcon aria-hidden className="size-4 text-primary" />
-                      </InputGroupAddon>
-                      <InputGroupInput
-                        ref={quickInputRef}
-                        value={quickText}
-                        maxLength={180}
-                        placeholder={gt`随手记个想法…`}
-                        aria-label={gt`想法`}
-                        autoComplete="off"
-                        onChange={(event) => {
-                          setQuickText(event.target.value);
-                          setPendingQuickInput(event.target.value);
-                          setSplitCandidates(null);
-                        }}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === "Enter" &&
-                            (event.nativeEvent.isComposing || event.keyCode === 229)
-                          ) {
-                            event.preventDefault();
-                          }
-                        }}
-                        onPaste={(event) => {
-                          const text = event.clipboardData.getData("text/plain");
-                          const lines = text
-                            .split(/\r?\n/)
-                            .map((line) => line.trim())
-                            .filter(Boolean);
-                          if (lines.length > 1) {
-                            event.preventDefault();
-                            const joined = lines.join("  ");
-                            setQuickText(joined);
-                            setPendingQuickInput(joined);
-                            setSplitCandidates({ lines });
-                          } else {
-                            setSplitCandidates(null);
-                          }
-                        }}
-                      />
-                      <InputGroupAddon align="inline-end" className="pointer-fine:flex hidden">
-                        <Kbd>/</Kbd>
-                      </InputGroupAddon>
-                    </InputGroup>
-                    {splitCandidates !== null ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => submitQuick(true)}
-                      >
-                        <Var>{splitCandidates.lines.length}</Var>
-                        <T>条拆分</T>
-                      </Button>
-                    ) : null}
-                    <Button type="submit" size="sm" disabled={quickText.trim().length === 0}>
-                      <T>记下</T>
-                      <CornerDownLeftIcon aria-hidden />
-                    </Button>
-                  </form>
-                  {props.view === "board" ? (
-                    <ToggleGroup
-                      aria-label={gt`布局`}
-                      size="sm"
-                      value={[layout]}
-                      onValueChange={(next) => {
-                        const value = next[0];
-                        if (value === "grid" || value === "list") setLayout(value);
-                      }}
+          <div
+            className={cn(
+              "mx-auto flex w-full flex-col gap-4 px-4 pb-12 pt-5 sm:px-6",
+              isBoardView ? "max-w-[1280px]" : "max-w-3xl",
+            )}
+          >
+            <div className="sm:hidden">
+              <NavTabs
+                view={props.view}
+                openCount={openCount}
+                mineCount={projectMineCount}
+                onViewChange={changeView}
+              />
+            </div>
+
+            {pendingCaptures.length > 0 ? (
+              <Alert variant="warning" size="compact">
+                <AlertDescription>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>
+                      <T>
+                        有 <Var>{pendingCaptures.length}</Var> 条摘录等待保存。
+                      </T>
+                    </span>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="outline"
+                      disabled={pendingBusy || configStatus !== "ready"}
+                      onClick={() => void handleSaveAllPendingCaptures()}
                     >
-                      <Toggle value="grid" aria-label={gt`看板布局`}>
-                        <LayoutGridIcon aria-hidden />
-                      </Toggle>
-                      <Toggle value="list" aria-label={gt`列表布局`}>
-                        <ListIcon aria-hidden />
-                      </Toggle>
-                    </ToggleGroup>
+                      {pendingBusy ? <Spinner size="xs" /> : null}
+                      <T>保存为卡片</T>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="ghost-muted"
+                      onClick={openSettings}
+                    >
+                      <T>打开存储设置</T>
+                    </Button>
+                  </span>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {hasConfigAlert ? (
+              <Alert variant="warning" size="compact">
+                <AlertDescription>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {configError !== null ? (
+                        configError
+                      ) : metaIssue !== null ? (
+                        <T>数据目录标记损坏，请检查存储设置。</T>
+                      ) : issues.length > 0 ? (
+                        <T>
+                          发现 <Var>{issues.length}</Var>{" "}
+                          条已隔离的数据问题，可在存储设置中恢复备份。
+                        </T>
+                      ) : scanError !== null ? (
+                        scanError
+                      ) : (
+                        <T>存储配置需要处理，部分内容可能尚未保存。</T>
+                      )}
+                    </span>
+                    <Button type="button" size="compact" variant="outline" onClick={openSettings}>
+                      <T>打开存储设置</T>
+                    </Button>
+                  </span>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            {props.view === "tasks" ? (
+              <>
+                <FatiaoQuickComposer
+                  text={quickText}
+                  onTextChange={(next) => {
+                    setQuickText(next);
+                    setPendingQuickInput(next);
+                  }}
+                  splitLines={splitCandidates}
+                  onSplitLinesChange={setSplitCandidates}
+                  onSubmit={submitQuick}
+                  projectValue={composerProjectValue}
+                  projectOptions={activeProjectOptions}
+                  onProjectChange={(value) => setComposerProjectOverride(value)}
+                  today={composerToday}
+                  onTodayChange={setComposerToday}
+                  inputRef={quickInputRef}
+                />
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="group"
+                  aria-label={gt`快捷筛选`}
+                >
+                  <FilterPill
+                    active={effectiveQuickFilter === "all"}
+                    count={openCount}
+                    label={<T>全部</T>}
+                    onClick={() => setQuickFilter("all")}
+                  />
+                  <FilterPill
+                    active={effectiveQuickFilter === "today"}
+                    count={todayCount}
+                    icon={<SunIcon aria-hidden className="size-3.5" />}
+                    label={<T>今天</T>}
+                    tone="warning"
+                    onClick={() => {
+                      if (effectiveQuickFilter === "today") {
+                        setQuickFilter("all");
+                      } else {
+                        setQuickFilter("today");
+                        setComposerToday(true);
+                      }
+                    }}
+                  />
+                  {canFilterUnassigned ? (
+                    <FilterPill
+                      active={effectiveQuickFilter === "unassigned"}
+                      count={unassignedCount}
+                      icon={<InboxIcon aria-hidden className="size-3.5" />}
+                      label={<T>未分配</T>}
+                      onClick={() => setQuickFilter("unassigned")}
+                    />
                   ) : null}
                 </div>
-                {props.view === "done" ? (
-                  <InputGroup className="max-w-sm">
+              </>
+            ) : null}
+
+            {props.view === "tasks" ? (
+              isBoardView ? (
+                <FatiaoBoard
+                  lanes={lanes}
+                  statuses={statuses}
+                  shellsByCardId={shellsByCardId}
+                  projects={projects}
+                  projectOptions={filterProjectOptions}
+                  todayIso={todayIso}
+                  graceEntries={graceList}
+                  isNarrow={isNarrow}
+                  selectedLane={selectedMobileLane}
+                  onSelectLane={setSelectedMobileLane}
+                  {...listActions}
+                  onSetProgress={handleSetProgress}
+                  onArrangeProgress={(progress, orderedIds) => {
+                    void arrangeProgressGroup(progress, orderedIds).then((result) => {
+                      if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
+                    });
+                  }}
+                />
+              ) : taskListGroups.length > 0 ? (
+                <FatiaoList
+                  groups={taskListGroups}
+                  statuses={statuses}
+                  shellsByCardId={shellsByCardId}
+                  projects={projects}
+                  projectOptions={filterProjectOptions}
+                  todayIso={todayIso}
+                  {...listActions}
+                />
+              ) : (
+                <Empty size="compact" className="mx-auto max-w-md">
+                  <EmptyMedia variant="icon">
+                    <CoilIcon aria-hidden />
+                  </EmptyMedia>
+                  <EmptyHeader>
+                    <EmptyTitle>
+                      {effectiveQuickFilter === "today" ? (
+                        <T>今天没有安排的事项</T>
+                      ) : effectiveQuickFilter === "unassigned" ? (
+                        <T>未分配里没有事项</T>
+                      ) : activeFilter !== "all" && hasOpenItems === false ? (
+                        <T>这个项目还没有事项</T>
+                      ) : (
+                        <T>随手记一件事</T>
+                      )}
+                    </EmptyTitle>
+                    <EmptyDescription>
+                      {effectiveQuickFilter !== "all" || activeFilter !== "all" ? (
+                        <T>记下一条，或切换筛选找找其他事项。</T>
+                      ) : (
+                        <T>先记下来，再决定今天做、交给 Agent，还是直接完成。</T>
+                      )}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  {effectiveQuickFilter !== "all" || activeFilter !== "all" ? (
+                    <EmptyContent>
+                      <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                        <T>查看全部事项</T>
+                      </Button>
+                    </EmptyContent>
+                  ) : null}
+                </Empty>
+              )
+            ) : props.view === "mine" ? (
+              mineListGroups.length > 0 ? (
+                <FatiaoList
+                  groups={mineListGroups}
+                  statuses={statuses}
+                  shellsByCardId={shellsByCardId}
+                  projects={projects}
+                  projectOptions={filterProjectOptions}
+                  todayIso={todayIso}
+                  {...listActions}
+                />
+              ) : (
+                <Empty size="compact" className="mx-auto max-w-md">
+                  <EmptyMedia variant="icon">
+                    <FileCheck2Icon aria-hidden />
+                  </EmptyMedia>
+                  <EmptyHeader>
+                    <EmptyTitle>
+                      <T>暂无需要你处理的事项</T>
+                    </EmptyTitle>
+                    <EmptyDescription>
+                      <T>Agent 有需要你决定、核对或验收的事项时，会出现在这里。</T>
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              )
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="group"
+                    aria-label={gt`已结束筛选`}
+                  >
+                    <FilterPill
+                      active={endedFilter === "completed"}
+                      count={endedCompleted.length}
+                      label={<T>已完成</T>}
+                      onClick={() => setEndedFilter("completed")}
+                    />
+                    <FilterPill
+                      active={endedFilter === "cancelled"}
+                      count={endedCancelled.length}
+                      label={<T>已取消</T>}
+                      onClick={() => setEndedFilter("cancelled")}
+                    />
+                    <FilterPill
+                      active={endedFilter === "all"}
+                      count={endedRecords.length}
+                      label={<T>全部</T>}
+                      onClick={() => setEndedFilter("all")}
+                    />
+                  </div>
+                  <span className="flex-1" />
+                  <InputGroup className="w-full sm:max-w-xs">
                     <InputGroupAddon>
                       <SearchIcon aria-hidden className="size-4 text-muted-foreground" />
                     </InputGroupAddon>
                     <InputGroupInput
                       value={doneQuery}
                       onChange={(event) => setDoneQuery(event.target.value)}
-                      placeholder={gt`搜索已验收卡片`}
-                      aria-label={gt`搜索已验收卡片`}
+                      placeholder={gt`搜索已结束事项…`}
+                      aria-label={gt`搜索已结束事项`}
                     />
                   </InputGroup>
-                ) : null}
-              </div>
-
-              <FatiaoDataSetup />
-
-              {filteredEmpty ? (
-                <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-sm text-muted-foreground">
-                  <span>
-                    <T>当前项目筛选下没有卡片。</T>
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setProjectFilter("all")}
-                  >
-                    <T>查看全部项目</T>
-                  </Button>
                 </div>
-              ) : props.view === "board" ? (
-                layout === "grid" ? (
-                  <FatiaoBoard
-                    lanes={lanes}
+                {doneCards.length > 0 ? (
+                  <FatiaoList
+                    groups={endedListGroups}
                     statuses={statuses}
                     shellsByCardId={shellsByCardId}
                     projects={projects}
-                    isNarrow={isNarrow}
-                    selectedLane={selectedMobileLane}
-                    onSelectLane={setSelectedMobileLane}
-                    onOpen={(cardId) => openCard(cardId)}
-                    onPrimaryAction={handlePrimaryAction}
-                    onPreviewDispatch={(cardId) => setDispatchCardId(cardId)}
-                    onMoveCard={(cardId, lane, rank) => {
-                      void moveCard(cardId, lane, rank).then((result) => {
-                        if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
-                      });
-                    }}
-                    onRebalanceLane={(lane, orderedIds) => {
-                      void arrangeLane(lane, orderedIds).then((result) => {
-                        if (!result.ok) showToast("error", gt`保存顺序失败`, result.message);
-                      });
-                    }}
-                    onDelete={handleDelete}
-                    onOpenThread={handleOpenThread}
-                    onDispatch={(cardId) => setDispatchCardId(cardId)}
+                    projectOptions={filterProjectOptions}
+                    todayIso={todayIso}
+                    {...listActions}
                   />
-                ) : boardListGroups.some((group) => group.cards.length > 0) ? (
-                  <FatiaoList groups={boardListGroups} {...listActions} />
                 ) : (
-                  <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
-                    <T>还没有卡片，从上方记一条。</T>
-                  </div>
-                )
-              ) : props.view === "mine" ? (
-                mineListGroups.some((group) => group.cards.length > 0) ? (
-                  <FatiaoList groups={mineListGroups} {...listActions} />
-                ) : (
-                  <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
-                    <T>都处理完了。</T>
-                  </div>
-                )
-              ) : doneCards.length > 0 ? (
-                <FatiaoList groups={doneListGroups} {...listActions} />
-              ) : (
-                <div className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
-                  {doneQuery.trim().length > 0 ? (
-                    <T>没有匹配的已验收卡片。</T>
-                  ) : (
-                    <T>还没有验收记录。</T>
-                  )}
-                </div>
-              )}
-            </div>
-          </WorkspacePageContainer>
+                  <Empty size="compact" className="mx-auto max-w-md">
+                    <EmptyMedia variant="icon">
+                      <FileCheck2Icon aria-hidden />
+                    </EmptyMedia>
+                    <EmptyHeader>
+                      <EmptyTitle>
+                        {doneQuery.trim().length > 0 ? (
+                          <T>没有匹配的已结束事项</T>
+                        ) : (
+                          <T>还没有已结束的事项</T>
+                        )}
+                      </EmptyTitle>
+                      <EmptyDescription>
+                        {doneQuery.trim().length > 0 ? (
+                          <T>换个关键词试试，或清空搜索查看全部。</T>
+                        ) : (
+                          <T>完成、验收或取消后的事项会留在这里，随时可以重开。</T>
+                        )}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    {doneQuery.trim().length > 0 ? (
+                      <EmptyContent>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setDoneQuery("")}
+                        >
+                          <T>清空搜索</T>
+                        </Button>
+                      </EmptyContent>
+                    ) : null}
+                  </Empty>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -916,9 +1517,9 @@ export function SpringPage(props: {
           shell={shellsByCardId.get(detailCardId) ?? null}
           initialEditing={detailInitialEditing}
           onClose={() => setDetailCardId(null)}
-          onOpenDispatch={(cardId) => {
+          onOpenDispatch={(cardId, options) => {
             setDetailCardId(null);
-            setDispatchCardId(cardId);
+            handleDispatch(cardId, options);
           }}
           onOpenThread={(environmentId, threadId) =>
             openThread(environmentId, threadId as ThreadId)
@@ -931,14 +1532,18 @@ export function SpringPage(props: {
         />
       ) : null}
 
-      {dispatchCardId !== null ? (
+      {dispatchRequest !== null ? (
         <FatiaoDispatchDialog
-          key={dispatchCardId}
-          cardId={dispatchCardId}
-          onClose={() => setDispatchCardId(null)}
-          onFinished={(result) => handleDispatchFinished(dispatchCardId, result)}
+          key={`${dispatchRequest.cardId}:${dispatchRequest.initialIntent ?? ""}`}
+          cardId={dispatchRequest.cardId}
+          initialIntent={dispatchRequest.initialIntent}
+          adoptedPlan={dispatchRequest.adoptedPlan}
+          onClose={() => setDispatchRequest(null)}
+          onFinished={(result) => handleDispatchFinished(dispatchRequest.cardId, result)}
         />
       ) : null}
+
+      <FatiaoSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </SidebarInset>
   );
 }

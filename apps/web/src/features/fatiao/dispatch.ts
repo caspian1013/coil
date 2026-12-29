@@ -34,6 +34,7 @@ export interface FatiaoDispatchPreparationInput {
     FatiaoCard,
     "id" | "title" | "body" | "acceptance" | "intent" | "round" | "createdAt"
   >;
+  readonly intent?: FatiaoIntent | undefined;
   readonly target: FatiaoResolvedTarget;
   readonly workspace: FatiaoWorkspacePlan;
   readonly prompt: string;
@@ -69,6 +70,7 @@ export function prepareFatiaoDispatch(
   input: FatiaoDispatchPreparationInput,
 ): FatiaoDispatchPreparation {
   const round = input.card.round + 1;
+  const intent: FatiaoIntent = input.intent ?? input.card.intent ?? "research";
   const isNewThread = input.threadMode === "new";
   const sendEnvMode = isNewThread && input.workspace.mode === "worktree" ? "worktree" : "local";
   const baseBranchInput =
@@ -116,7 +118,7 @@ export function prepareFatiaoDispatch(
     title: input.card.title,
     prompt: input.prompt,
     acceptance: input.card.acceptance,
-    intent: input.card.intent as FatiaoIntent,
+    intent,
     createdAt: input.now,
   };
   const attempt: FatiaoAttempt = {
@@ -131,7 +133,7 @@ export function prepareFatiaoDispatch(
     environmentId: input.target.environmentId,
     projectId: input.target.projectId,
     threadMode: input.threadMode,
-    intent: input.card.intent,
+    intent,
     title: input.card.title,
     prompt: input.prompt,
     acceptance: input.card.acceptance,

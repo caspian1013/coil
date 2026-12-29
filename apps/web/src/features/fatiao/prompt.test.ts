@@ -68,4 +68,47 @@ describe("Fatiao prompt", () => {
     expect(long).toHaveLength(121);
     expect(long.endsWith("…")).toBe(true);
   });
+
+  it("includes the adopted plan summary and round when implementing", () => {
+    const adoptedPlan = {
+      attemptId: "attempt-2",
+      round: 2,
+      threadId,
+      runId: null,
+      summary: "先按项目聚合查询，再补一个按周汇总的接口。",
+      at: "2026-12-29T06:00:00.000Z",
+    };
+    const prompt = buildDefaultDispatchPrompt({
+      card: { ...card, adoptedPlan },
+      intent: "implement",
+      selectedSourceRefIds: [],
+    });
+    expect(prompt).toContain("已采纳方案（第 2 轮，采纳于 2026-12-29T06:00:00.000Z）：");
+    expect(prompt).toContain("先按项目聚合查询，再补一个按周汇总的接口。");
+
+    const explicit = buildDefaultDispatchPrompt({
+      card,
+      intent: "implement",
+      selectedSourceRefIds: [],
+      adoptedPlan,
+    });
+    expect(explicit).toContain("已采纳方案（第 2 轮");
+  });
+
+  it("does not add an adopted plan section for non-implement intents", () => {
+    const adoptedPlan = {
+      attemptId: "attempt-2",
+      round: 2,
+      threadId,
+      runId: null,
+      summary: "先按项目聚合查询，再补一个按周汇总的接口。",
+      at: "2026-12-29T06:00:00.000Z",
+    };
+    const research = buildDefaultDispatchPrompt({
+      card: { ...card, adoptedPlan },
+      intent: "research",
+      selectedSourceRefIds: [],
+    });
+    expect(research).not.toContain("已采纳方案");
+  });
 });

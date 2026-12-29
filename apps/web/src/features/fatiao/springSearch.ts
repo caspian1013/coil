@@ -1,7 +1,9 @@
-export type SpringView = "board" | "mine" | "done";
+export type SpringView = "tasks" | "mine" | "ended";
 
 export function parseSpringView(value: unknown): SpringView {
-  return value === "mine" || value === "done" ? value : "board";
+  if (value === "mine") return "mine";
+  if (value === "ended" || value === "done") return "ended";
+  return "tasks";
 }
 
 export function springSearchFromUrl(search: Record<string, unknown>): {

@@ -1,7 +1,8 @@
 import { useGT } from "gt-react";
-import { MessagesSquareIcon, OrbitIcon, QuoteIcon, Volume2Icon } from "lucide-react";
-import { Button } from "../ui/button";
+import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, type ComponentPropsWithRef, type MouseEventHandler, type Ref } from "react";
+import { CoilIcon } from "../../features/fatiao/components/CoilIcon";
+import { Button } from "../ui/button";
 import { HiddenThreadContext } from "./backgroundThread";
 
 export function AssistantSelectionMenu({
@@ -68,11 +69,11 @@ export function AssistantSelectionMenu({
           size="sm"
           variant="ghost"
           disabled={tooLong}
-          aria-label={tooLong ? gt`内容过长，无法记到发条` : gt`记到发条`}
+          aria-label={tooLong ? gt`内容过长，无法记到 Coil` : gt`记到 Coil`}
           onClick={onSaveToFatiao}
         >
-          <OrbitIcon aria-hidden="true" />
-          {tooLong ? gt`请缩短选区` : gt`记到发条`}
+          <CoilIcon aria-hidden="true" />
+          {tooLong ? gt`请缩短选区` : gt`记到 Coil`}
         </Button>
       ) : null}
       {onAskInSideChat ? (

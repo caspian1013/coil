@@ -7,13 +7,16 @@ import {
 import type { FatiaoCard } from "@t3tools/shared/fatiaoStorage";
 
 export type FatiaoComputedGroup =
-  | "idea"
-  | "ready"
+  | "todo"
+  | "in_progress"
   | "working"
   | "action"
   | "review"
   | "abnormal"
-  | "done";
+  | "completed"
+  | "cancelled";
+
+export type FatiaoBoardColumn = "todo" | "in_progress" | "mine";
 
 export type FatiaoStatusHint =
   | "offline"
@@ -37,7 +40,10 @@ export interface FatiaoCardStatusContext {
 export interface FatiaoCardStatus {
   readonly group: FatiaoComputedGroup;
   readonly hint: FatiaoStatusHint;
+  readonly canCompleteManually: boolean;
+  readonly canCancel: boolean;
   readonly canAccept: boolean;
+  readonly canAdoptPlan: boolean;
   readonly canReturn: boolean;
   readonly canDispatch: boolean;
   readonly canReopen: boolean;
@@ -54,89 +60,116 @@ export function isFatiaoMineGroup(group: FatiaoComputedGroup): boolean {
   return group === "action" || group === "review" || group === "abnormal";
 }
 
-export type FatiaoBoardLane = "idea" | "ready" | "working" | "mine";
+export function isFatiaoEndedGroup(group: FatiaoComputedGroup): boolean {
+  return group === "completed" || group === "cancelled";
+}
 
-export function boardLaneOfGroup(group: FatiaoComputedGroup): FatiaoBoardLane | null {
+export function boardColumnOfGroup(group: FatiaoComputedGroup): FatiaoBoardColumn | null {
   switch (group) {
-    case "idea":
-    case "ready":
+    case "todo":
+      return "todo";
+    case "in_progress":
     case "working":
-      return group;
+      return "in_progress";
     case "action":
     case "review":
     case "abnormal":
       return "mine";
-    case "done":
+    case "completed":
+    case "cancelled":
       return null;
   }
 }
 
-function noActions(
-  overrides: Partial<FatiaoCardStatus> & Pick<FatiaoCardStatus, "group">,
-): FatiaoCardStatus {
-  return {
-    hint: null,
-    canAccept: false,
-    canReturn: false,
-    canDispatch: false,
-    canReopen: false,
-    hasLaterConversation: false,
-    ...overrides,
-  };
+export function localTodayIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
-function fallbackKept(ctx: FatiaoCardStatusContext, hint: FatiaoStatusHint): FatiaoCardStatus {
-  const group = ctx.cachedGroup ?? "working";
-  return noActions({ group, hint });
+export function isPlannedForTodayOrOverdue(
+  card: Pick<FatiaoCard, "plannedDate" | "decision" | "deletedAt">,
+  todayIso: string,
+): boolean {
+  if (card.deletedAt !== null || card.decision !== null) return false;
+  const planned = card.plannedDate ?? null;
+  if (planned === null) return false;
+  return planned <= todayIso;
 }
+
+type FatiaoStatusOverrides = Partial<
+  Pick<
+    FatiaoCardStatus,
+    "canDispatch" | "canAccept" | "canAdoptPlan" | "canReturn" | "hasLaterConversation"
+  >
+>;
 
 export function computeFatiaoCardStatus(
   card: FatiaoCard,
   ctx: FatiaoCardStatusContext,
 ): FatiaoCardStatus {
+  const make = (
+    group: FatiaoComputedGroup,
+    hint: FatiaoStatusHint = null,
+    overrides?: FatiaoStatusOverrides,
+  ): FatiaoCardStatus => ({
+    group,
+    hint,
+    canCompleteManually: group === "todo" || group === "in_progress" || group === "review",
+    canCancel:
+      !isFatiaoEndedGroup(group) &&
+      group !== "working" &&
+      hint !== "reconcile" &&
+      card.pendingDispatch === null,
+    canDispatch: false,
+    canAccept: false,
+    canAdoptPlan: group === "review" && card.activeAttempt !== null && card.intent === "plan",
+    canReturn: false,
+    canReopen: isFatiaoEndedGroup(group),
+    hasLaterConversation: false,
+    ...overrides,
+  });
+
   if (card.decision !== null) {
-    return noActions({ group: "done", canReopen: true });
+    return make(card.decision.kind === "cancelled" ? "cancelled" : "completed");
   }
   if (card.pendingDispatch !== null) {
-    return noActions({
-      group: "abnormal",
-      hint: "reconcile",
-      canAccept: false,
-      canReturn: false,
-      canDispatch: false,
-    });
+    return make("abnormal", "reconcile");
   }
   const attempt = card.activeAttempt;
   if (attempt?.status === "unknown") {
-    return noActions({ group: "abnormal", hint: "reconcile" });
+    return make("abnormal", "reconcile");
   }
   if (
     attempt === null ||
     attempt.status === "rejected" ||
     attempt.status === "verified_not_created"
   ) {
-    return noActions({
-      group: card.lane,
-      hint: card.pendingDraft !== null ? "pending_draft" : null,
-      canDispatch: true,
-    });
+    return make(
+      (card.progress ?? "todo") === "in_progress" ? "in_progress" : "todo",
+      card.pendingDraft !== null ? "pending_draft" : null,
+      { canDispatch: card.manualOnly !== true },
+    );
   }
 
+  const fallbackKept = (hint: FatiaoStatusHint) => make(ctx.cachedGroup ?? "working", hint);
+
   if (!ctx.environmentConnected) {
-    return fallbackKept(ctx, "offline");
+    return fallbackKept("offline");
   }
   if (!ctx.shellLive && ctx.shell === null) {
-    return fallbackKept(ctx, "syncing");
+    return fallbackKept("syncing");
   }
   if (ctx.threadConfirmedMissing) {
-    return noActions({ group: "abnormal", hint: "missing_thread" });
+    return make("abnormal", "missing_thread");
   }
   const shell = ctx.shell;
   if (shell === null) {
-    return fallbackKept(ctx, "missing_thread");
+    return fallbackKept("missing_thread");
   }
   if (shell.deletedAt !== null) {
-    return noActions({ group: "abnormal", hint: "missing_thread" });
+    return make("abnormal", "missing_thread");
   }
 
   const latestRun = shell.latestRun;
@@ -150,9 +183,7 @@ export function computeFatiaoCardStatus(
     backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks) ||
     planActionable
   ) {
-    return noActions({
-      group: "action",
-      hint: hasLaterConversation ? "later_conversation" : null,
+    return make("action", hasLaterConversation ? "later_conversation" : null, {
       hasLaterConversation,
     });
   }
@@ -166,12 +197,17 @@ export function computeFatiaoCardStatus(
     holdsBackground ||
     (latestRun !== null && ACTIVE_RUN_STATUSES.has(latestRun.status))
   ) {
-    return noActions({
-      group: "working",
-      hint: hasLaterConversation ? "later_conversation" : null,
+    return make("working", hasLaterConversation ? "later_conversation" : null, {
       hasLaterConversation,
     });
   }
+
+  const reviewStatus = (later: boolean) =>
+    make("review", later ? "later_conversation" : null, {
+      canAccept: true,
+      canReturn: true,
+      hasLaterConversation: later,
+    });
 
   const latestFailed =
     (latestRun !== null && FAILED_RUN_STATUSES.has(latestRun.status)) ||
@@ -179,17 +215,9 @@ export function computeFatiaoCardStatus(
     shell.source.status === "failed";
   if (latestFailed) {
     if (hasLaterConversation && ctx.cachedGroup === "review") {
-      return noActions({
-        group: "review",
-        hint: "later_conversation",
-        canAccept: true,
-        canReturn: true,
-        hasLaterConversation: true,
-      });
+      return reviewStatus(true);
     }
-    return noActions({
-      group: "abnormal",
-      hint: hasLaterConversation ? "later_conversation" : null,
+    return make("abnormal", hasLaterConversation ? "later_conversation" : null, {
       canReturn: !hasLaterConversation,
       hasLaterConversation,
     });
@@ -197,26 +225,9 @@ export function computeFatiaoCardStatus(
 
   if (hasLaterConversation) {
     if (ctx.cachedGroup === "review") {
-      return noActions({
-        group: "review",
-        hint: "later_conversation",
-        canAccept: true,
-        canReturn: true,
-        hasLaterConversation: true,
-      });
+      return reviewStatus(true);
     }
-    if (ctx.cachedGroup === "abnormal") {
-      return noActions({
-        group: "abnormal",
-        hint: "later_conversation",
-        hasLaterConversation: true,
-      });
-    }
-    return noActions({
-      group: "abnormal",
-      hint: "later_conversation",
-      hasLaterConversation: true,
-    });
+    return make("abnormal", "later_conversation", { hasLaterConversation: true });
   }
 
   if (attempt.runId === null) {
@@ -229,22 +240,15 @@ export function computeFatiaoCardStatus(
       !Number.isFinite(attemptMs) ||
       requestedMs + REQUEST_CLOCK_SKEW_MS < attemptMs
     ) {
-      return noActions({ group: "abnormal", hint: "reconcile_round" });
+      return make("abnormal", "reconcile_round");
     }
   } else if (latestRun === null || latestRun.runId !== attempt.runId) {
-    return noActions({ group: "abnormal", hint: "reconcile_round" });
+    return make("abnormal", "reconcile_round");
   }
 
   if (latestRun?.status === "completed") {
-    return noActions({
-      group: "review",
-      canAccept: true,
-      canReturn: true,
-    });
+    return reviewStatus(false);
   }
 
-  return noActions({
-    group: "abnormal",
-    canReturn: true,
-  });
+  return make("abnormal", null, { canReturn: true });
 }

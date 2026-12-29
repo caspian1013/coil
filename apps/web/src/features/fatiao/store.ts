@@ -17,32 +17,48 @@ import {
   fatiaoCardDirectoryPath,
   fatiaoCardPath,
   listFatiaoAttempts,
+  normalizeFatiaoCard,
   parseFatiaoAttempt,
   parseFatiaoCard,
+  parseFatiaoExportBundle,
+  planFatiaoImport,
   readFatiaoBackupPreview,
   readFatiaoCardSnapshot,
   restoreFatiaoCardFromRaw,
   saveFatiaoCard,
   scanFatiaoData,
+  serializeFatiaoCard,
+  serializeFatiaoExportBundle,
   updateFatiaoAttempt,
   writeNewFatiaoAttempt,
   FATIAO_CARDS_DIR,
   FATIAO_SCHEMA_VERSION,
   type FatiaoAcceptedDecision,
+  type FatiaoAdoptedPlan,
   type FatiaoAttempt,
+  type FatiaoAttemptPointer,
   type FatiaoAttemptRecord,
   type FatiaoCard,
   type FatiaoCardRecord,
+  type FatiaoCancelledDecision,
+  type FatiaoCompletedDecision,
   type FatiaoDecision,
+  type FatiaoExportBundle,
+  type FatiaoFileStore,
+  type FatiaoImportPlan,
   type FatiaoIntent,
   type FatiaoLane,
+  type FatiaoPlanAdoptedDecision,
   type FatiaoPendingDraft,
   type FatiaoPendingDispatch,
+  type FatiaoProgress,
+  type FatiaoProjectRef,
   type FatiaoResolvedTarget,
   type FatiaoScanDirectoryState,
   type FatiaoScanIssue,
   type FatiaoSourceRef,
   type FatiaoTarget,
+  type FatiaoTerminalDecision,
   type FatiaoThreadMode,
   type FatiaoWorkspacePlan,
 } from "@t3tools/shared/fatiaoStorage";
@@ -55,11 +71,22 @@ import { create } from "zustand";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironment } from "../../state/environments";
 import { readProjects, readThreadShell, readThreadShells } from "../../state/entities";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { readEnvironmentScope } from "../../state/session";
+import { environmentShell } from "../../state/shell";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { randomUUID, newMessageId, newThreadId } from "../../lib/utils";
 import { createFatiaoFileStore } from "./fileStore";
+import {
+  createFatiaoCrossTabSync,
+  createFatiaoIdbFileStore,
+  fatiaoIdbDatabaseName,
+  fatiaoSyncChannelName,
+  fatiaoTabSyncOriginId,
+  type FatiaoCrossTabSync,
+} from "./idbStore";
+import { migrateFatiaoStore, type FatiaoMigrationResult } from "./migrate";
 import { rebalanceRanks } from "./ranks";
 import {
   activeRuns,
@@ -75,19 +102,29 @@ import { readFatiaoThreadProjection, readFatiaoThreadTitles, fatiaoErrorMessage 
 import {
   readStoredFatiaoConfig,
   readStoredFatiaoPrefs,
+  readStoredFatiaoStorageScopeKey,
+  readStoredFatiaoStorageMode,
   writeStoredFatiaoConfig,
   writeStoredFatiaoPrefs,
+  writeStoredFatiaoStorageScopeKey,
+  writeStoredFatiaoStorageMode,
   type FatiaoConfig,
+  type FatiaoStorageMode,
 } from "./storePersistence";
-import type { FatiaoComputedGroup } from "./status";
+import {
+  computeFatiaoCardStatus,
+  type FatiaoCardStatus,
+  type FatiaoCardStatusContext,
+  type FatiaoComputedGroup,
+} from "./status";
 
-const NOT_CONFIGURED = "请先选择发条数据目录";
-const NOT_READY = "发条数据目录尚未就绪";
+const NOT_CONFIGURED = "请先选择 Coil 数据目录";
+const NOT_READY = "Coil 数据目录尚未就绪";
 const OFFLINE = "数据目录所在机器离线，请检查连接后重试";
 const NO_PERMISSION = "缺少文件读写授权，请重新选择数据目录或调整权限";
 const PROJECT_MISSING = "数据项目已不存在或已归档，请重新选择数据目录";
 const PROJECT_MOVED = "数据项目路径已变化，请重新选择数据目录";
-const WRONG_OWNER = "该文件夹属于其他发条数据目录，请重新选择";
+const WRONG_OWNER = "该文件夹属于其他 Coil 数据目录，请重新选择";
 const CONFLICT_MESSAGE = "卡片在磁盘上已被其他窗口修改";
 const CARD_MISSING_MESSAGE = "卡片文件已不存在，无法保存";
 const TRUNCATED_MESSAGE = "卡片文件被截断，已隔离且禁止覆盖";
@@ -108,7 +145,6 @@ const ACCEPT_RUN_MISSING_MESSAGE = "未找到本轮运行记录，请先核对�
 const RETURN_ACTIVE_MESSAGE = "本轮或原线程仍在执行，暂不能退回";
 const RETURN_RUN_MISSING_MESSAGE = "未找到本轮运行记录，请先核对轮次";
 const RETURN_NEEDS_TARGET_MESSAGE = "卡片缺少可继续派发的目标配置，请重新派发";
-const DISPATCH_NOT_CONFIGURED = "请先完成发条数据目录设置";
 const DISPATCH_EMPTY_PROMPT = "请填写发送内容";
 const DISPATCH_NO_THREAD = "请选择要派发到的项目，或继续原线程";
 const DISPATCH_EXISTING_BUSY = "原线程仍在执行或有待决请求，请先在 T3 原生界面处理";
@@ -147,13 +183,42 @@ const THREAD_OWNER_MISMATCH = "线程归属与卡片项目不一致";
 const THREAD_OWNER_MISMATCH_CHECK = "线程归属与卡片项目不一致，请先核对原线程";
 const PENDING_THREAD_OWNER_MISMATCH = "线程归属与待派发项目不一致；不会绑定或重发";
 const DRAFT_THREAD_OWNER_MISMATCH = "线程归属与待发送项目不一致；不会关联";
+const LOCAL_NOT_READY = "本机存储尚未就绪";
+const LOCAL_LOAD_FAILED = "无法读取本机 Coil 存储";
+const CARD_ALREADY_ENDED = "卡片已结束，请先重新打开";
+const CARD_CANNOT_COMPLETE = "当前状态不能手动完成";
+const WORKING_CANNOT_COMPLETE = "Agent 正在执行，等本轮交付后再完成或验收";
+const ACTION_NEEDS_USER = "原线程还有待处理请求，请先处理后再完成或取消";
+const RECONCILE_CANNOT_DECIDE = "派发结果尚未核实，请先核对派发后再处理";
+const WORKING_CANNOT_CANCEL = "Agent 正在执行，请先在 T3 停止本轮，再决定保留待办或取消";
+const CARD_CANNOT_CANCEL = "当前状态不能取消";
+const UNDO_SNAPSHOT_MISMATCH = "撤销快照与卡片不匹配";
+const CARD_NOT_ENDED = "卡片未结束，无需撤销";
+const MANUAL_ONLY_DISPATCH = "卡片已设为仅自己处理，解除标记后才能交给 Agent";
+const ADOPT_EMPTY_SUMMARY = "方案内容为空，无法采纳";
+const ADOPT_REQUIRES_REVIEW = "当前没有待采纳的方案，请等本轮完成后再采纳";
+const ADOPT_REQUIRES_PLAN_INTENT = "只有请求方案的轮次才能采纳方案";
+const WORKING_CANNOT_ADOPT = "Agent 正在执行，等本轮交付后再采纳方案";
+const SWITCH_MANUAL_BLOCKED = "Agent 还在执行或等待处理，暂不能切回手动";
+const INVALID_PROJECT = "项目归属无效";
+const INVALID_PLANNED_DATE = "计划日期格式应为 YYYY-MM-DD";
+const IMPORT_INVALID_BUNDLE = "备份文件无效或版本不兼容";
+const IMPORT_FAILED = "导入备份失败";
+const IMPORT_CREATED_AT_MISMATCH = "同 ID 卡片的创建时间不同，无法覆盖";
+const EXPORT_FAILED = "导出备份失败";
+const MIGRATION_UNAVAILABLE = "当前没有可迁移的文件目录配置";
+const MIGRATION_VERIFY_FAILED = "迁移校验未通过，已保留文件目录模式";
+const DATA_DIR_MISSING = "数据目录文件夹已不存在";
+
+export type { FatiaoMigrationResult } from "./migrate";
 
 export interface FatiaoEditDraft {
   readonly title?: string | undefined;
   readonly body?: string | undefined;
   readonly acceptance?: string | undefined;
-  readonly intent?: FatiaoIntent | undefined;
+  readonly intent?: FatiaoIntent | null | undefined;
   readonly target?: FatiaoTarget | null | undefined;
+  readonly project?: FatiaoProjectRef | null | undefined;
   readonly lane?: FatiaoLane | undefined;
 }
 
@@ -208,8 +273,64 @@ export interface FatiaoActionFailure {
     | undefined;
 }
 
+export interface FatiaoUndoSnapshot {
+  readonly cardId: string;
+  readonly decision: FatiaoTerminalDecision | null;
+  readonly progress: FatiaoProgress;
+  readonly rank: number;
+  readonly activeAttempt: FatiaoAttemptPointer | null;
+  readonly decisions: ReadonlyArray<FatiaoDecision>;
+}
+
+export type FatiaoUndoableResult =
+  | { readonly ok: true; readonly undoSnapshot: FatiaoUndoSnapshot }
+  | { readonly ok: false; readonly message: string };
+
+export interface FatiaoActionResult {
+  readonly ok: boolean;
+  readonly message?: string | undefined;
+}
+
+export type FatiaoExportResult =
+  | {
+      readonly ok: true;
+      readonly json: string;
+      readonly cardCount: number;
+      readonly attemptCount: number;
+    }
+  | { readonly ok: false; readonly message: string };
+
+export type FatiaoImportStrategy = "skip_conflicts" | "overwrite_conflicts";
+
+export type FatiaoImportPreviewResult =
+  | {
+      readonly ok: true;
+      readonly bundle: FatiaoExportBundle;
+      readonly plan: FatiaoImportPlan;
+    }
+  | { readonly ok: false; readonly message: string };
+
+export type FatiaoImportResult =
+  | {
+      readonly ok: true;
+      readonly importedCards: number;
+      readonly overwrittenCards: number;
+      readonly importedAttempts: number;
+      readonly identicalCards: number;
+      readonly identicalAttempts: number;
+      readonly skippedConflicts: number;
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly importedCards?: number | undefined;
+      readonly importedAttempts?: number | undefined;
+    };
+
 export interface FatiaoStoreState {
   readonly config: FatiaoConfig | null;
+  readonly storageMode: FatiaoStorageMode;
+  readonly storageScopeKey: string;
   readonly configStatus:
     | "none"
     | "validating"
@@ -238,6 +359,8 @@ export interface FatiaoStoreState {
   readonly viewCache: Readonly<Record<string, FatiaoComputedGroup>>;
   readonly layout: "grid" | "list";
   readonly setConfig: (config: FatiaoConfig | null) => Promise<void>;
+  readonly setStorageModeLocal: () => Promise<void>;
+  readonly setStorageScopeKey: (scopeKey: string) => Promise<void>;
   readonly load: (options?: { readonly refreshListCache?: boolean }) => Promise<void>;
   readonly refresh: () => Promise<void>;
   readonly setLayout: (layout: "grid" | "list") => void;
@@ -255,7 +378,9 @@ export interface FatiaoStoreState {
   readonly clearAcceptanceScopeDraft: (cardId: string) => void;
   readonly captureQuickIdea: (input: {
     readonly text: string;
-    readonly target: FatiaoTarget | null;
+    readonly project?: FatiaoProjectRef | null | undefined;
+    readonly target?: FatiaoTarget | null | undefined;
+    readonly plannedDate?: string | null | undefined;
     readonly lines?: ReadonlyArray<string> | undefined;
   }) => Promise<{
     readonly ok: boolean;
@@ -273,7 +398,16 @@ export interface FatiaoStoreState {
     patch: Partial<
       Pick<
         FatiaoCard,
-        "title" | "body" | "acceptance" | "intent" | "lane" | "target" | "sourceRefs"
+        | "title"
+        | "body"
+        | "acceptance"
+        | "intent"
+        | "lane"
+        | "target"
+        | "sourceRefs"
+        | "project"
+        | "plannedDate"
+        | "manualOnly"
       >
     >,
     options?: {
@@ -322,6 +456,42 @@ export interface FatiaoStoreState {
   readonly reopenCard: (
     cardId: string,
   ) => Promise<{ readonly ok: boolean; readonly message?: string | undefined }>;
+  readonly completeCardManually: (cardId: string, note?: string) => Promise<FatiaoUndoableResult>;
+  readonly cancelCard: (cardId: string, reason?: string) => Promise<FatiaoUndoableResult>;
+  readonly undoCardDecision: (
+    cardId: string,
+    undoSnapshot: FatiaoUndoSnapshot,
+  ) => Promise<FatiaoActionResult>;
+  readonly setCardProgress: (
+    cardId: string,
+    progress: FatiaoProgress,
+    rank?: number,
+  ) => Promise<FatiaoActionResult>;
+  readonly arrangeProgressGroup: (
+    progress: FatiaoProgress,
+    orderedIds: ReadonlyArray<string>,
+  ) => Promise<FatiaoActionResult>;
+  readonly setCardProject: (
+    cardId: string,
+    project: FatiaoProjectRef | null,
+  ) => Promise<FatiaoActionResult>;
+  readonly setCardPlannedDate: (
+    cardId: string,
+    plannedDate: string | null,
+  ) => Promise<FatiaoActionResult>;
+  readonly setCardManualOnly: (cardId: string, manualOnly: boolean) => Promise<FatiaoActionResult>;
+  readonly adoptPlan: (
+    cardId: string,
+    input: { readonly summary: string },
+  ) => Promise<FatiaoActionResult>;
+  readonly switchToManualFromReview: (cardId: string) => Promise<FatiaoActionResult>;
+  readonly exportFatiaoBundle: () => Promise<FatiaoExportResult>;
+  readonly previewImportBundle: (raw: string) => Promise<FatiaoImportPreviewResult>;
+  readonly importFatiaoBundle: (
+    raw: string,
+    strategy: FatiaoImportStrategy,
+  ) => Promise<FatiaoImportResult>;
+  readonly migrateFileDirToLocal: () => Promise<FatiaoMigrationResult>;
   readonly moveCard: (
     cardId: string,
     lane: FatiaoLane,
@@ -367,6 +537,7 @@ export interface FatiaoDispatchCardInput {
   readonly target: FatiaoResolvedTarget;
   readonly workspace: FatiaoWorkspacePlan;
   readonly intent?: FatiaoIntent | undefined;
+  readonly adoptedPlan?: FatiaoAdoptedPlan | null | undefined;
   readonly prompt: string;
   readonly threadMode: FatiaoThreadMode;
   readonly existingThreadId?: ThreadId | undefined;
@@ -415,20 +586,200 @@ function errorText(error: unknown, fallback: string): string {
   return fatiaoErrorMessage(error, fallback);
 }
 
-function getReadyContextFromState(state: FatiaoStoreState): {
-  readonly config: FatiaoConfig;
-  readonly store: ReturnType<typeof createFatiaoFileStore>["store"];
+const localBroadcasters = new Map<string, FatiaoCrossTabSync>();
+
+function localBroadcastFor(scopeKey: string): FatiaoCrossTabSync {
+  let broadcaster = localBroadcasters.get(scopeKey);
+  if (broadcaster === undefined) {
+    broadcaster = createFatiaoCrossTabSync(fatiaoSyncChannelName(scopeKey), () => undefined, {
+      originId: fatiaoTabSyncOriginId(),
+    });
+    localBroadcasters.set(scopeKey, broadcaster);
+  }
+  return broadcaster;
+}
+
+function localFatiaoStore(scopeKey: string): FatiaoFileStore {
+  const base = createFatiaoIdbFileStore(fatiaoIdbDatabaseName(scopeKey));
+  const broadcaster = localBroadcastFor(scopeKey);
+  return {
+    listEntries: (directoryPath) => base.listEntries(directoryPath),
+    readFile: (relativePath, options) => base.readFile(relativePath, options),
+    writeFile: async (relativePath, contents, options) => {
+      const result = await base.writeFile(relativePath, contents, options);
+      if (result.status === "ok") broadcaster.notify();
+      return result;
+    },
+  };
+}
+
+export interface FatiaoReadyContext {
+  readonly mode: FatiaoStorageMode;
+  readonly config: FatiaoConfig | null;
+  readonly store: FatiaoFileStore;
   readonly setRefreshListCache: (refresh: boolean) => void;
-} | null {
+}
+
+function initialStorageScopeKey(): string {
+  const stored = readStoredFatiaoStorageScopeKey();
+  if (stored !== null) return stored;
+  try {
+    const initial = appAtomRegistry.get(localEnvironmentIdAtom) ?? "default";
+    writeStoredFatiaoStorageScopeKey(initial);
+    return initial;
+  } catch {
+    return "default";
+  }
+}
+
+function storeNotReadyMessage(state: FatiaoStoreState): string {
+  if (state.storageMode === "local") return state.configError ?? LOCAL_NOT_READY;
+  return state.config === null ? NOT_CONFIGURED : NOT_READY;
+}
+
+function getReadyContextFromState(state: FatiaoStoreState): FatiaoReadyContext | null {
+  if (state.storageMode === "local") {
+    if (state.configStatus !== "ready") return null;
+    return {
+      mode: "local",
+      config: null,
+      store: localFatiaoStore(state.storageScopeKey),
+      setRefreshListCache: () => undefined,
+    };
+  }
   if (state.config === null || state.configStatus !== "ready") return null;
   const adapter = createFatiaoFileStore({
     environmentId: state.config.environmentId,
     cwd: state.config.workspaceRoot,
   });
   return {
+    mode: "file_dir",
     config: state.config,
     store: adapter.store,
     setRefreshListCache: adapter.setRefreshListCache,
+  };
+}
+
+function nextCardVersion(card: Pick<FatiaoCard, "version">): number {
+  return (card.version ?? 1) + 1;
+}
+
+function cachedStatusGroup(group: FatiaoComputedGroup | undefined): FatiaoComputedGroup | null {
+  if (group === "working" || group === "action" || group === "review" || group === "abnormal") {
+    return group;
+  }
+  return null;
+}
+
+function shellLiveForEnvironment(environmentId: EnvironmentId | null): boolean {
+  if (environmentId === null) return true;
+  try {
+    return appAtomRegistry.get(environmentShell.statusAtom(environmentId)) === "live";
+  } catch {
+    return false;
+  }
+}
+
+function cardStatusContext(state: FatiaoStoreState, card: FatiaoCard): FatiaoCardStatusContext {
+  const environmentId =
+    card.pendingDispatch?.target.environmentId ??
+    card.activeAttempt?.environmentId ??
+    card.threadBinding?.environmentId ??
+    null;
+  const environment = environmentId === null ? null : readEnvironment(environmentId);
+  return {
+    environmentConnected: environmentId === null || environment?.connection.phase === "connected",
+    shellLive: shellLiveForEnvironment(environmentId),
+    shell: fatiaoShellForCard(card),
+    isWorking: isThreadWorking,
+    cachedGroup: cachedStatusGroup(state.viewCache[card.id]),
+    threadConfirmedMissing: state.threadChecks[card.id]?.status === "missing",
+  };
+}
+
+function cardStatusFor(state: FatiaoStoreState, card: FatiaoCard): FatiaoCardStatus {
+  return computeFatiaoCardStatus(card, cardStatusContext(state, card));
+}
+
+function isMoveableCard(card: FatiaoCard): boolean {
+  return (
+    card.deletedAt === null &&
+    card.decision === null &&
+    card.pendingDispatch === null &&
+    (card.activeAttempt === null ||
+      card.activeAttempt.status === "rejected" ||
+      card.activeAttempt.status === "verified_not_created")
+  );
+}
+
+function isFatiaoDateString(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function normalizeProjectRef(project: FatiaoProjectRef): FatiaoProjectRef | null {
+  const environmentId = project.environmentId.trim();
+  const projectId = project.projectId.trim();
+  if (environmentId.length === 0 || projectId.length === 0) return null;
+  const projectTitle = project.projectTitle?.trim();
+  return {
+    environmentId: environmentId as FatiaoProjectRef["environmentId"],
+    projectId: projectId as FatiaoProjectRef["projectId"],
+    ...(projectTitle === undefined || projectTitle.length === 0 ? {} : { projectTitle }),
+  };
+}
+
+function buildUndoSnapshot(card: FatiaoCard): FatiaoUndoSnapshot {
+  return {
+    cardId: card.id,
+    decision: card.decision,
+    progress: card.progress ?? "todo",
+    rank: card.rank,
+    activeAttempt: card.activeAttempt,
+    decisions: card.decisions,
+  };
+}
+
+function manualCompleteBlockMessage(status: FatiaoCardStatus): string {
+  if (status.group === "working") return WORKING_CANNOT_COMPLETE;
+  if (status.group === "action") return ACTION_NEEDS_USER;
+  if (status.hint === "reconcile") return RECONCILE_CANNOT_DECIDE;
+  return CARD_CANNOT_COMPLETE;
+}
+
+type FatiaoSnapshotForTransfer =
+  | {
+      readonly ok: true;
+      readonly cards: ReadonlyArray<FatiaoCard>;
+      readonly attempts: ReadonlyArray<FatiaoAttempt>;
+    }
+  | { readonly ok: false; readonly message: string };
+
+async function readFatiaoSnapshotForTransfer(
+  store: FatiaoFileStore,
+  owner: FatiaoConfig | null,
+): Promise<FatiaoSnapshotForTransfer> {
+  const scan = await scanFatiaoData({
+    store,
+    ...(owner === null ? {} : { expectedOwner: owner }),
+  });
+  if (scan.directoryState === "missing_root") {
+    return { ok: false, message: DATA_DIR_MISSING };
+  }
+  if (scan.wrongOwner !== null) return { ok: false, message: WRONG_OWNER };
+  if (scan.accessError !== null) return { ok: false, message: scan.accessError.message };
+  const attempts: FatiaoAttempt[] = [];
+  for (const record of scan.cards) {
+    const list = await listFatiaoAttempts({
+      store,
+      card: { id: record.card.id, createdAt: record.card.createdAt },
+    });
+    if (list.status !== "ok") return { ok: false, message: list.message };
+    for (const attemptRecord of list.attempts) attempts.push(attemptRecord.attempt);
+  }
+  return {
+    ok: true,
+    cards: scan.cards.map((record) => normalizeFatiaoCard(record.card)),
+    attempts,
   };
 }
 
@@ -567,6 +918,15 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     }));
   };
 
+  const handleEndedRace = (
+    save: Awaited<ReturnType<typeof saveFatiaoCard>>,
+  ): { readonly ok: false; readonly message: string } | null => {
+    if (save.status !== "conflict" || save.disk === undefined) return null;
+    if (save.disk.card.decision === null) return null;
+    putCardRecord(save.disk);
+    return { ok: false, message: CARD_ALREADY_ENDED };
+  };
+
   const clearEditDraftInState = (state: FatiaoStoreState, cardId: string) => {
     const current = state.drafts[cardId];
     if (current === undefined || current.edit === undefined) return state.drafts;
@@ -639,7 +999,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
   };
 
   const readFreshCardRecord = async (
-    store: ReturnType<typeof createFatiaoFileStore>["store"],
+    store: FatiaoFileStore,
     cardId: string,
     fallbackCard?: FatiaoCard,
   ): Promise<FatiaoCardRecord | null> => {
@@ -660,7 +1020,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
   };
 
   const persistAttempt = async (
-    store: ReturnType<typeof createFatiaoFileStore>["store"],
+    store: FatiaoFileStore,
     cardCreatedAt: string,
     attempt: FatiaoAttempt,
     knownRevision?: string,
@@ -711,7 +1071,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
   const sendPreparedAttempt = async (input: {
     readonly card: FatiaoCard;
     readonly cardRecord: FatiaoCardRecord;
-    readonly fileStore: ReturnType<typeof createFatiaoFileStore>["store"];
+    readonly fileStore: FatiaoFileStore;
     readonly pending: FatiaoPendingDispatch;
     readonly attempt: FatiaoAttempt;
     readonly startTurnInput: StartThreadTurnInput;
@@ -802,6 +1162,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         intent: pending.intent,
         round: Math.max(baseCard.round, pending.round),
         updatedAt: sentAt,
+        version: nextCardVersion(baseCard),
       };
       const save = await saveFatiaoCard({
         store: fileStore,
@@ -863,12 +1224,18 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       };
       await persistAttempt(fileStore, createdAt, rejectedAttempt, attemptRevision);
       const nextCard: FatiaoCard = input.explicitFailureCard
-        ? { ...input.explicitFailureCard, pendingDispatch: null, updatedAt: failedAt }
+        ? {
+            ...input.explicitFailureCard,
+            pendingDispatch: null,
+            updatedAt: failedAt,
+            version: nextCardVersion(baseCard),
+          }
         : {
             ...baseCard,
             pendingDispatch: null,
             activeAttempt: null,
             updatedAt: failedAt,
+            version: nextCardVersion(baseCard),
           };
       const save = await saveFatiaoCard({
         store: fileStore,
@@ -913,6 +1280,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       ...baseCard,
       activeAttempt: unknownPointer,
       updatedAt: failedAt,
+      version: nextCardVersion(baseCard),
     };
     const save = await saveFatiaoCard({
       store: fileStore,
@@ -937,9 +1305,19 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     };
   };
 
+  const initialConfig = readStoredFatiaoConfig();
+  const initialStorageMode = readStoredFatiaoStorageMode();
+
   return {
-    config: readStoredFatiaoConfig(),
-    configStatus: readStoredFatiaoConfig() === null ? "none" : "validating",
+    config: initialConfig,
+    storageMode: initialStorageMode,
+    storageScopeKey: initialStorageScopeKey(),
+    configStatus:
+      initialStorageMode === "local"
+        ? "validating"
+        : initialConfig === null
+          ? "none"
+          : "validating",
     configError: null,
     directoryState: null,
     scanState: "idle",
@@ -962,8 +1340,14 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
 
     setConfig: async (config) => {
       writeStoredFatiaoConfig(config);
+      if (config === null && get().storageMode === "local") {
+        set({ config: null });
+        return;
+      }
+      if (config !== null) writeStoredFatiaoStorageMode("file_dir");
       set({
         config,
+        ...(config === null ? {} : { storageMode: "file_dir" as const }),
         configStatus: config === null ? "none" : "validating",
         configError: null,
         directoryState: null,
@@ -984,8 +1368,126 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       if (config !== null) await get().load({ refreshListCache: true });
     },
 
+    setStorageModeLocal: async () => {
+      writeStoredFatiaoStorageMode("local");
+      set({
+        storageMode: "local",
+        configStatus: "validating",
+        configError: null,
+        directoryState: null,
+        scanState: "idle",
+        scanError: null,
+        cards: {},
+        issues: [],
+        metaIssue: null,
+        truncated: false,
+        lastLoadedAt: null,
+        conflicts: {},
+        errors: {},
+        attempts: {},
+        threadChecks: {},
+        viewCache: {},
+      });
+      writeStoredFatiaoPrefs({ layout: get().layout, viewCache: {} });
+      await get().load({ refreshListCache: true });
+    },
+
+    setStorageScopeKey: async (scopeKey) => {
+      const state = get();
+      if (state.storageScopeKey === scopeKey) return;
+      writeStoredFatiaoStorageScopeKey(scopeKey);
+      if (state.storageMode !== "local") {
+        set({ storageScopeKey: scopeKey });
+        return;
+      }
+      if (state.storageScopeKey === "default" && scopeKey !== "default") {
+        try {
+          await migrateFatiaoStore({
+            sourceStore: createFatiaoIdbFileStore(fatiaoIdbDatabaseName("default")),
+            sourceOwner: null,
+            localStore: createFatiaoIdbFileStore(fatiaoIdbDatabaseName(scopeKey)),
+          });
+        } catch {
+          // The bootstrap scope stays readable even when it cannot be copied forward.
+        }
+      }
+      set({
+        storageScopeKey: scopeKey,
+        configStatus: "validating",
+        configError: null,
+        directoryState: null,
+        scanState: "idle",
+        scanError: null,
+        cards: {},
+        issues: [],
+        metaIssue: null,
+        truncated: false,
+        lastLoadedAt: null,
+        conflicts: {},
+        errors: {},
+        attempts: {},
+        threadChecks: {},
+        viewCache: {},
+      });
+    },
+
     load: async (options) => {
-      const config = get().config;
+      const state = get();
+      if (state.storageMode === "local") {
+        const scopeKey = state.storageScopeKey;
+        set({
+          ...(state.configStatus === "ready" ? {} : { configStatus: "validating" as const }),
+          configError: null,
+          scanState: "loading",
+        });
+        try {
+          const store = localFatiaoStore(scopeKey);
+          const scan = await scanFatiaoData({ store });
+          const current = get();
+          if (current.storageMode !== "local" || current.storageScopeKey !== scopeKey) return;
+          if (scan.accessError !== null) {
+            set({
+              configStatus: "error",
+              configError: scan.accessError.message,
+              directoryState: scan.directoryState,
+              scanState: "error",
+              scanError: scan.accessError.message,
+              issues: scan.issues,
+              metaIssue: scan.metaIssue,
+              truncated: scan.truncated,
+            });
+            return;
+          }
+          const cards = cardRecordFromSnapshots(current.cards, scan.cards, scan.truncated);
+          const viewCache = pruneViewCache(current.viewCache, cards);
+          const prefChanged = JSON.stringify(viewCache) !== JSON.stringify(current.viewCache);
+          set({
+            configStatus: "ready",
+            configError: null,
+            directoryState: scan.directoryState,
+            scanState: "ready",
+            scanError: null,
+            cards,
+            issues: scan.issues,
+            metaIssue: scan.metaIssue,
+            truncated: scan.truncated,
+            lastLoadedAt: Date.now(),
+            viewCache,
+          });
+          if (prefChanged) {
+            writeStoredFatiaoPrefs({ layout: current.layout, viewCache });
+          }
+        } catch (error) {
+          set({
+            configStatus: "error",
+            configError: errorText(error, LOCAL_LOAD_FAILED),
+            scanState: "error",
+            scanError: errorText(error, LOCAL_LOAD_FAILED),
+          });
+        }
+        return;
+      }
+      const config = state.config;
       if (config === null) {
         set({
           configStatus: "none",
@@ -1119,6 +1621,258 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       await get().load({ refreshListCache: true });
     },
 
+    exportFatiaoBundle: async () => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      try {
+        const snapshot = await readFatiaoSnapshotForTransfer(context.store, context.config);
+        if (!snapshot.ok) return { ok: false, message: snapshot.message };
+        const bundle: FatiaoExportBundle = {
+          kind: "fatiao-export",
+          schemaVersion: FATIAO_SCHEMA_VERSION,
+          exportedAt: new Date().toISOString(),
+          cards: snapshot.cards,
+          attempts: snapshot.attempts,
+        };
+        return {
+          ok: true,
+          json: serializeFatiaoExportBundle(bundle),
+          cardCount: snapshot.cards.length,
+          attemptCount: snapshot.attempts.length,
+        };
+      } catch (error) {
+        return { ok: false, message: errorText(error, EXPORT_FAILED) };
+      }
+    },
+
+    previewImportBundle: async (raw) => {
+      const bundle = parseFatiaoExportBundle(raw);
+      if (bundle === null) return { ok: false, message: IMPORT_INVALID_BUNDLE };
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) {
+        const cards = Object.values(state.cards).map((record) => normalizeFatiaoCard(record.card));
+        const attempts = Object.values(state.attempts).flatMap((attemptsState) =>
+          attemptsState.records.map((record) => record.attempt),
+        );
+        return { ok: true, bundle, plan: planFatiaoImport({ cards, attempts }, bundle) };
+      }
+      try {
+        const snapshot = await readFatiaoSnapshotForTransfer(context.store, context.config);
+        if (!snapshot.ok) return { ok: false, message: snapshot.message };
+        return {
+          ok: true,
+          bundle,
+          plan: planFatiaoImport({ cards: snapshot.cards, attempts: snapshot.attempts }, bundle),
+        };
+      } catch (error) {
+        return { ok: false, message: errorText(error, IMPORT_FAILED) };
+      }
+    },
+
+    importFatiaoBundle: async (raw, strategy) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const bundle = parseFatiaoExportBundle(raw);
+      if (bundle === null) return { ok: false, message: IMPORT_INVALID_BUNDLE };
+      let importedCards = 0;
+      let importedAttempts = 0;
+      try {
+        const scan = await scanFatiaoData({
+          store: context.store,
+          ...(context.config === null ? {} : { expectedOwner: context.config }),
+        });
+        if (scan.directoryState === "missing_root") {
+          return { ok: false, message: DATA_DIR_MISSING };
+        }
+        if (scan.wrongOwner !== null) return { ok: false, message: WRONG_OWNER };
+        if (scan.accessError !== null) return { ok: false, message: scan.accessError.message };
+        const existingAttempts: FatiaoAttempt[] = [];
+        for (const record of scan.cards) {
+          const list = await listFatiaoAttempts({
+            store: context.store,
+            card: { id: record.card.id, createdAt: record.card.createdAt },
+          });
+          if (list.status !== "ok") return { ok: false, message: list.message };
+          for (const attemptRecord of list.attempts) existingAttempts.push(attemptRecord.attempt);
+        }
+        const plan = planFatiaoImport(
+          { cards: scan.cards.map((record) => record.card), attempts: existingAttempts },
+          bundle,
+        );
+        const existingRecords = new Map(scan.cards.map((record) => [record.card.id, record]));
+        const cardCreatedAtById = new Map<string, string>();
+        for (const record of scan.cards) {
+          cardCreatedAtById.set(record.card.id, record.card.createdAt);
+        }
+        for (const card of bundle.cards) {
+          if (!cardCreatedAtById.has(card.id)) cardCreatedAtById.set(card.id, card.createdAt);
+        }
+        const createCard = (card: FatiaoCard) =>
+          createFatiaoCard({
+            store: context.store,
+            card: normalizeFatiaoCard(card),
+            ...(context.config === null ? {} : { owner: context.config }),
+          });
+        for (const card of plan.newCards) {
+          const saved = await createCard(card);
+          if (saved.status !== "saved") {
+            return {
+              ok: false,
+              message: saved.message ?? IMPORT_FAILED,
+              importedCards,
+              importedAttempts,
+            };
+          }
+          importedCards += 1;
+        }
+        let overwrittenCards = 0;
+        if (strategy === "overwrite_conflicts") {
+          for (const conflict of plan.conflicts) {
+            if (conflict.existing.createdAt !== conflict.incoming.createdAt) {
+              return {
+                ok: false,
+                message: IMPORT_CREATED_AT_MISMATCH,
+                importedCards,
+                importedAttempts,
+              };
+            }
+            const incoming = normalizeFatiaoCard(conflict.incoming);
+            const existingRecord = existingRecords.get(conflict.cardId);
+            if (existingRecord === undefined) {
+              const saved = await createCard(incoming);
+              if (saved.status !== "saved") {
+                return {
+                  ok: false,
+                  message: saved.message ?? IMPORT_FAILED,
+                  importedCards,
+                  importedAttempts,
+                };
+              }
+              importedCards += 1;
+            } else {
+              const saved = await saveFatiaoCard({
+                store: context.store,
+                card: incoming,
+                expectedRevision: existingRecord.revision,
+              });
+              if (saved.status !== "saved") {
+                return {
+                  ok: false,
+                  message: saved.message ?? IMPORT_FAILED,
+                  importedCards,
+                  importedAttempts,
+                };
+              }
+              overwrittenCards += 1;
+            }
+            cardCreatedAtById.set(incoming.id, incoming.createdAt);
+          }
+        }
+        for (const attempt of plan.newAttempts) {
+          const cardCreatedAt = cardCreatedAtById.get(attempt.cardId);
+          if (cardCreatedAt === undefined) continue;
+          const saved = await writeNewFatiaoAttempt({
+            store: context.store,
+            attempt,
+            cardCreatedAt,
+          });
+          if (saved.status === "saved") {
+            importedAttempts += 1;
+            continue;
+          }
+          if (
+            saved.status === "conflict" &&
+            saved.disk?.attempt.id === attempt.id &&
+            saved.disk.attempt.cardId === attempt.cardId
+          ) {
+            continue;
+          }
+          return {
+            ok: false,
+            message: saved.message ?? IMPORT_FAILED,
+            importedCards,
+            importedAttempts,
+          };
+        }
+        await get().load({ refreshListCache: true });
+        return {
+          ok: true,
+          importedCards,
+          overwrittenCards,
+          importedAttempts,
+          identicalCards: plan.identicalCardIds.length,
+          identicalAttempts: plan.identicalAttemptIds.length,
+          skippedConflicts: strategy === "skip_conflicts" ? plan.conflicts.length : 0,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          message: errorText(error, IMPORT_FAILED),
+          importedCards,
+          importedAttempts,
+        };
+      }
+    },
+
+    migrateFileDirToLocal: async () => {
+      const state = get();
+      if (state.storageMode !== "file_dir" || state.config === null) {
+        return { ok: false, message: MIGRATION_UNAVAILABLE };
+      }
+      const config = state.config;
+      const scopeKey = state.storageScopeKey;
+      const fileAdapter = createFatiaoFileStore({
+        environmentId: config.environmentId,
+        cwd: config.workspaceRoot,
+      });
+      fileAdapter.setRefreshListCache(true);
+      try {
+        const localStore = createFatiaoIdbFileStore(fatiaoIdbDatabaseName(scopeKey));
+        const migrated = await migrateFatiaoStore({
+          sourceStore: fileAdapter.store,
+          sourceOwner: config,
+          localStore,
+        });
+        if (!migrated.ok) return migrated;
+        writeStoredFatiaoStorageMode("local");
+        set({
+          storageMode: "local",
+          configStatus: "validating",
+          configError: null,
+          directoryState: null,
+          scanState: "idle",
+          scanError: null,
+          cards: {},
+          issues: [],
+          metaIssue: null,
+          truncated: false,
+          lastLoadedAt: null,
+          conflicts: {},
+          errors: {},
+          attempts: {},
+          threadChecks: {},
+          viewCache: {},
+        });
+        await get().load({ refreshListCache: true });
+        if (get().configStatus !== "ready") {
+          writeStoredFatiaoStorageMode("file_dir");
+          set({ storageMode: "file_dir" });
+          await get().load({ refreshListCache: true });
+          return { ok: false, message: MIGRATION_VERIFY_FAILED };
+        }
+        return {
+          ok: true,
+          cardCount: migrated.cardCount,
+          attemptCount: migrated.attemptCount,
+        };
+      } catch (error) {
+        return { ok: false, message: errorText(error, MIGRATION_VERIFY_FAILED) };
+      }
+    },
+
     setLayout: (layout) => {
       set({ layout });
       const state = get();
@@ -1213,7 +1967,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const rawText = input.text.trim();
       if (context === null) {
         set({ pendingQuickInput: input.text });
-        return { ok: false, createdIds: [], message: NOT_CONFIGURED };
+        return { ok: false, createdIds: [], message: storeNotReadyMessage(state) };
+      }
+      const plannedDate = input.plannedDate ?? null;
+      if (plannedDate !== null && !isFatiaoDateString(plannedDate)) {
+        return { ok: false, createdIds: [], message: INVALID_PLANNED_DATE };
       }
       const lines =
         input.lines !== undefined && input.lines.length > 0
@@ -1222,13 +1980,24 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
             ? [rawText]
             : [];
       if (lines.length === 0) return { ok: true, createdIds: [] };
-      const existingIdeaRanks = Object.values(state.cards)
+      const existingRanks = Object.values(state.cards)
         .map((record) => record.card)
-        .filter((card) => card.deletedAt === null && card.lane === "idea")
+        .filter((card) => card.deletedAt === null && card.decision === null)
         .map((card) => card.rank);
-      let nextRank = existingIdeaRanks.length === 0 ? 1024 : Math.min(...existingIdeaRanks) - 1024;
+      let nextRank = existingRanks.length === 0 ? 1024 : Math.min(...existingRanks) - 1024;
       const createdIds: string[] = [];
-      const target = input.target;
+      const project: FatiaoProjectRef | null =
+        input.project !== undefined
+          ? input.project
+          : input.target !== undefined && input.target !== null
+            ? {
+                environmentId: input.target.environmentId,
+                projectId: input.target.projectId,
+                ...(input.target.projectTitle === undefined
+                  ? {}
+                  : { projectTitle: input.target.projectTitle }),
+              }
+            : null;
       for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index]!;
         const now = new Date().toISOString();
@@ -1240,8 +2009,14 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           title,
           body: longLine ? line : "",
           sourceRefs: [],
-          target,
-          intent: "research",
+          project,
+          target: null,
+          intent: null,
+          progress: "todo",
+          plannedDate,
+          manualOnly: false,
+          adoptedPlan: null,
+          version: 1,
           acceptance: "",
           rank: nextRank,
           blockedBy: [],
@@ -1261,7 +2036,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         const saved = await createFatiaoCard({
           store: context.store,
           card,
-          owner: context.config,
+          ...(context.config === null ? {} : { owner: context.config }),
         });
         if (saved.status !== "saved") {
           return {
@@ -1287,7 +2062,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const state = get();
       const context = getReadyContextFromState(state);
       if (context === null) {
-        return { ok: false, message: NOT_CONFIGURED };
+        return { ok: false, message: storeNotReadyMessage(state) };
       }
       const citation = ref.citation;
       const firstLine =
@@ -1297,9 +2072,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           .find((line) => line.length > 0) ?? citation.text.trim();
       const title = firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine;
       const now = new Date().toISOString();
-      const ideaRanks = Object.values(state.cards)
+      const openRanks = Object.values(state.cards)
         .map((record) => record.card)
-        .filter((card) => card.deletedAt === null && card.lane === "idea")
+        .filter((card) => card.deletedAt === null && card.decision === null)
         .map((card) => card.rank);
       const card: FatiaoCard = {
         id: randomUUID(),
@@ -1307,10 +2082,16 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         title,
         body: citation.text,
         sourceRefs: [ref],
+        project: null,
         target: null,
-        intent: "research",
+        intent: null,
+        progress: "todo",
+        plannedDate: null,
+        manualOnly: false,
+        adoptedPlan: null,
+        version: 1,
         acceptance: "",
-        rank: ideaRanks.length === 0 ? 1024 : Math.min(...ideaRanks) - 1024,
+        rank: openRanks.length === 0 ? 1024 : Math.min(...openRanks) - 1024,
         blockedBy: [],
         activeAttempt: null,
         decision: null,
@@ -1327,7 +2108,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const saved = await createFatiaoCard({
         store: context.store,
         card,
-        owner: context.config,
+        ...(context.config === null ? {} : { owner: context.config }),
       });
       if (saved.status !== "saved") {
         return { ok: false, message: saved.message ?? CAPTURE_SAVE_FAILED };
@@ -1346,17 +2127,22 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     saveCardEdits: async (cardId, patch, options) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       const now = new Date().toISOString();
       if (options?.createIfMissing === true) {
         const baseCard = state.conflicts[cardId]?.local ?? record?.card;
         if (baseCard === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
-        const nextCard: FatiaoCard = { ...baseCard, ...patch, updatedAt: now };
+        const nextCard: FatiaoCard = {
+          ...baseCard,
+          ...patch,
+          updatedAt: now,
+          version: nextCardVersion(baseCard),
+        };
         const saved = await createFatiaoCard({
           store: context.store,
           card: nextCard,
-          owner: context.config,
+          ...(context.config === null ? {} : { owner: context.config }),
         });
         if (saved.status === "saved") {
           putCardRecord({
@@ -1385,6 +2171,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         ...currentCard,
         ...patch,
         updatedAt: now,
+        version: nextCardVersion(currentCard),
       };
       const save = await saveFatiaoCard({
         store: context.store,
@@ -1448,6 +2235,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
             lane: conflict.local.lane,
             target: conflict.local.target,
             sourceRefs: conflict.local.sourceRefs,
+            project: conflict.local.project,
+            plannedDate: conflict.local.plannedDate,
+            manualOnly: conflict.local.manualOnly,
           },
           { createIfMissing: true },
         );
@@ -1466,6 +2256,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
             lane: conflict.local.lane,
             target: conflict.local.target,
             sourceRefs: conflict.local.sourceRefs,
+            project: conflict.local.project,
+            plannedDate: conflict.local.plannedDate,
+            manualOnly: conflict.local.manualOnly,
           },
           { expectedRevision: conflict.disk.revision },
         );
@@ -1492,7 +2285,16 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const patch: Partial<
         Pick<
           FatiaoCard,
-          "title" | "body" | "acceptance" | "intent" | "lane" | "target" | "sourceRefs"
+          | "title"
+          | "body"
+          | "acceptance"
+          | "intent"
+          | "lane"
+          | "target"
+          | "sourceRefs"
+          | "project"
+          | "plannedDate"
+          | "manualOnly"
         >
       > =
         editDraft === undefined
@@ -1504,6 +2306,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
               lane: targetCard.lane,
               target: targetCard.target,
               sourceRefs: targetCard.sourceRefs,
+              project: targetCard.project,
+              plannedDate: targetCard.plannedDate,
+              manualOnly: targetCard.manualOnly,
             }
           : {
               ...(editDraft.title === undefined ? {} : { title: editDraft.title }),
@@ -1512,6 +2317,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
               ...(editDraft.intent === undefined ? {} : { intent: editDraft.intent }),
               ...(editDraft.lane === undefined ? {} : { lane: editDraft.lane }),
               ...(editDraft.target === undefined ? {} : { target: editDraft.target }),
+              ...(editDraft.project === undefined ? {} : { project: editDraft.project }),
             };
       return get().saveCardEdits(cardId, patch, {
         expectedRevision: conflict !== undefined ? undefined : record.revision,
@@ -1521,7 +2327,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     restoreBackup: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       const card = record?.card ?? state.conflicts[cardId]?.local;
       if (card === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
@@ -1545,7 +2351,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const restored = await restoreFatiaoCardFromRaw({
         store: context.store,
         path: fatiaoCardPath(card.createdAt, card.id),
-        contents: serializeCard(backup.card),
+        contents: serializeFatiaoCard(backup.card),
         expectedCurrentRevision,
       });
       if (restored.status !== "saved") {
@@ -1567,7 +2373,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     restoreQuarantinedBackup: async ({ cardId, monthKey }) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const cardPath = `${FATIAO_CARDS_DIR}/${monthKey}/${cardId}.json`;
       const backupPath = `${FATIAO_CARDS_DIR}/${monthKey}/${cardId}.bak.json`;
       const backupRead = await context.store.readFile(backupPath, { allowMissing: true });
@@ -1620,7 +2426,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     previewQuarantinedBackup: async ({ cardId, monthKey }) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const backupPath = `${FATIAO_CARDS_DIR}/${monthKey}/${cardId}.bak.json`;
       const backupRead = await context.store.readFile(backupPath, { allowMissing: true });
       if (backupRead.status !== "ok" || backupRead.truncated === true) {
@@ -1654,11 +2460,16 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     deleteCard: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
       const now = new Date().toISOString();
-      const nextCard: FatiaoCard = { ...record.card, deletedAt: now, updatedAt: now };
+      const nextCard: FatiaoCard = {
+        ...record.card,
+        deletedAt: now,
+        updatedAt: now,
+        version: nextCardVersion(record.card),
+      };
       const save = await saveFatiaoCard({
         store: context.store,
         card: nextCard,
@@ -1678,7 +2489,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     restoreDeletedCard: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       let record = state.cards[cardId] ?? null;
       if (record === null) {
         const conflict = state.conflicts[cardId];
@@ -1687,7 +2498,12 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         if (record === null) return { ok: false, message: CARD_MISSING_MESSAGE };
       }
       const now = new Date().toISOString();
-      const nextCard: FatiaoCard = { ...record.card, deletedAt: null, updatedAt: now };
+      const nextCard: FatiaoCard = {
+        ...record.card,
+        deletedAt: null,
+        updatedAt: now,
+        version: nextCardVersion(record.card),
+      };
       const save = await saveFatiaoCard({
         store: context.store,
         card: nextCard,
@@ -1703,26 +2519,446 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     reopenCard: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
-      if (record.card.decision === null) return { ok: true };
+      const card = record.card;
+      if (card.decision === null) return { ok: true };
       const now = new Date().toISOString();
       const reopened: FatiaoDecision = {
         kind: "reopened",
         at: now,
-        attemptId: record.card.activeAttempt?.id ?? null,
-        round: record.card.decision.round,
+        attemptId:
+          card.activeAttempt?.id ??
+          (card.decision.kind === "accepted" ? card.decision.attemptId : null),
+        round: card.decision.kind === "accepted" ? card.decision.round : card.round,
       };
       const nextCard: FatiaoCard = {
-        ...record.card,
+        ...card,
         decision: null,
-        decisions: [...record.card.decisions, reopened],
+        progress: "todo",
+        decisions: [...card.decisions, reopened],
         lane: "ready",
         activeAttempt: null,
         pendingDispatch: null,
         pendingDraft: null,
         updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      if (save.status === "conflict" && save.disk?.card.decision === null) {
+        putCardRecord(save.disk);
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    completeCardManually: async (cardId, note) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined || record.card.deletedAt !== null) {
+        return { ok: false, message: CARD_MISSING_MESSAGE };
+      }
+      const card = record.card;
+      if (card.decision !== null) return { ok: false, message: CARD_ALREADY_ENDED };
+      const status = cardStatusFor(state, card);
+      if (!status.canCompleteManually) {
+        return { ok: false, message: manualCompleteBlockMessage(status) };
+      }
+      const now = new Date().toISOString();
+      const trimmedNote = note?.trim() ?? "";
+      const decision: FatiaoCompletedDecision = {
+        kind: "completed",
+        at: now,
+        ...(trimmedNote.length === 0 ? {} : { note: trimmedNote }),
+      };
+      const undoSnapshot = buildUndoSnapshot(card);
+      const nextCard: FatiaoCard = {
+        ...card,
+        decision,
+        decisions: [...card.decisions, decision],
+        progress: "todo",
+        activeAttempt: null,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true, undoSnapshot };
+      }
+      const race = handleEndedRace(save);
+      if (race !== null) return race;
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    cancelCard: async (cardId, reason) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined || record.card.deletedAt !== null) {
+        return { ok: false, message: CARD_MISSING_MESSAGE };
+      }
+      const card = record.card;
+      if (card.decision !== null) return { ok: false, message: CARD_ALREADY_ENDED };
+      const status = cardStatusFor(state, card);
+      if (!status.canCancel) {
+        if (status.group === "working") return { ok: false, message: WORKING_CANNOT_CANCEL };
+        if (
+          status.hint === "reconcile" ||
+          card.pendingDispatch !== null ||
+          card.activeAttempt?.status === "unknown"
+        ) {
+          return { ok: false, message: RECONCILE_CANNOT_DECIDE };
+        }
+        return { ok: false, message: CARD_CANNOT_CANCEL };
+      }
+      const now = new Date().toISOString();
+      const trimmedReason = reason?.trim() ?? "";
+      const decision: FatiaoCancelledDecision = {
+        kind: "cancelled",
+        at: now,
+        ...(trimmedReason.length === 0 ? {} : { reason: trimmedReason }),
+      };
+      const undoSnapshot = buildUndoSnapshot(card);
+      const nextCard: FatiaoCard = {
+        ...card,
+        decision,
+        decisions: [...card.decisions, decision],
+        progress: "todo",
+        activeAttempt: null,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true, undoSnapshot };
+      }
+      const race = handleEndedRace(save);
+      if (race !== null) return race;
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    undoCardDecision: async (cardId, undoSnapshot) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
+      if (undoSnapshot.cardId !== cardId) {
+        return { ok: false, message: UNDO_SNAPSHOT_MISMATCH };
+      }
+      const card = record.card;
+      if (card.decision === null) return { ok: false, message: CARD_NOT_ENDED };
+      const now = new Date().toISOString();
+      let decisions: ReadonlyArray<FatiaoDecision> = card.decisions;
+      if (
+        card.decisions.length === undoSnapshot.decisions.length + 1 &&
+        undoSnapshot.decisions.every(
+          (decision, index) => JSON.stringify(decision) === JSON.stringify(card.decisions[index]),
+        )
+      ) {
+        decisions = card.decisions.slice(0, undoSnapshot.decisions.length);
+      }
+      const nextCard: FatiaoCard = {
+        ...card,
+        decision: undoSnapshot.decision,
+        progress: undoSnapshot.progress,
+        rank: undoSnapshot.rank,
+        activeAttempt: undoSnapshot.activeAttempt,
+        decisions,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      if (save.status === "conflict" && save.disk?.card.decision === null) {
+        putCardRecord(save.disk);
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    setCardProgress: async (cardId, progress, rank) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined || record.card.deletedAt !== null) {
+        return { ok: false, message: CARD_MISSING_MESSAGE };
+      }
+      const card = record.card;
+      if (card.decision !== null) return { ok: false, message: CARD_ALREADY_ENDED };
+      if (!isMoveableCard(card)) return { ok: false, message: CARD_CANNOT_MOVE };
+      if (rank !== undefined && !Number.isFinite(rank)) {
+        return { ok: false, message: CARD_CANNOT_MOVE };
+      }
+      if ((card.progress ?? "todo") === progress && (rank === undefined || card.rank === rank)) {
+        return { ok: true };
+      }
+      const now = new Date().toISOString();
+      const nextCard: FatiaoCard = {
+        ...card,
+        progress,
+        ...(rank === undefined ? {} : { rank }),
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    arrangeProgressGroup: async (progress, orderedIds) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const ranks = rebalanceRanks(orderedIds);
+      for (const id of orderedIds) {
+        const currentState = get();
+        const record = currentState.cards[id];
+        if (record === undefined) continue;
+        const rank = ranks.get(id);
+        if (rank === undefined) continue;
+        const card = record.card;
+        if (!isMoveableCard(card)) return { ok: false, message: CARD_CANNOT_MOVE };
+        if ((card.progress ?? "todo") !== progress) continue;
+        if (card.rank === rank) continue;
+        const now = new Date().toISOString();
+        const nextCard: FatiaoCard = {
+          ...card,
+          rank,
+          updatedAt: now,
+          version: nextCardVersion(card),
+        };
+        const save = await saveFatiaoCard({
+          store: context.store,
+          card: nextCard,
+          expectedRevision: record.revision,
+        });
+        if (save.status !== "saved") {
+          return { ok: false, message: handleSaveFailure(id, nextCard, save) };
+        }
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+      }
+      return { ok: true };
+    },
+
+    setCardProject: async (cardId, project) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
+      const nextProject = project === null ? null : normalizeProjectRef(project);
+      if (project !== null && nextProject === null) return { ok: false, message: INVALID_PROJECT };
+      const card = record.card;
+      const currentProject = card.project ?? null;
+      if (
+        (currentProject === null && nextProject === null) ||
+        (currentProject !== null &&
+          nextProject !== null &&
+          currentProject.environmentId === nextProject.environmentId &&
+          currentProject.projectId === nextProject.projectId &&
+          (currentProject.projectTitle ?? null) === (nextProject.projectTitle ?? null))
+      ) {
+        return { ok: true };
+      }
+      const now = new Date().toISOString();
+      const nextCard: FatiaoCard = {
+        ...card,
+        project: nextProject,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    setCardPlannedDate: async (cardId, plannedDate) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
+      if (plannedDate !== null && !isFatiaoDateString(plannedDate)) {
+        return { ok: false, message: INVALID_PLANNED_DATE };
+      }
+      const card = record.card;
+      if ((card.plannedDate ?? null) === plannedDate) return { ok: true };
+      const now = new Date().toISOString();
+      const nextCard: FatiaoCard = {
+        ...card,
+        plannedDate,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    setCardManualOnly: async (cardId, manualOnly) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
+      const card = record.card;
+      if ((card.manualOnly ?? false) === manualOnly) return { ok: true };
+      const now = new Date().toISOString();
+      const nextCard: FatiaoCard = {
+        ...card,
+        manualOnly,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    adoptPlan: async (cardId, input) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined || record.card.deletedAt !== null) {
+        return { ok: false, message: CARD_MISSING_MESSAGE };
+      }
+      const card = record.card;
+      if (card.decision !== null) return { ok: false, message: CARD_ALREADY_ENDED };
+      if (card.pendingDispatch !== null) return { ok: false, message: PENDING_DISPATCH_EXISTS };
+      const attempt = card.activeAttempt;
+      if (attempt === null) return { ok: false, message: ADOPT_REQUIRES_REVIEW };
+      if (attempt.status === "unknown" || attempt.status === "pending") {
+        return { ok: false, message: UNKNOWN_DISPATCH_LOCK };
+      }
+      if (attempt.status === "rejected" || attempt.status === "verified_not_created") {
+        return { ok: false, message: ADOPT_REQUIRES_REVIEW };
+      }
+      const summary = input.summary.trim();
+      if (summary.length === 0) return { ok: false, message: ADOPT_EMPTY_SUMMARY };
+      const status = cardStatusFor(state, card);
+      if (status.group === "working") return { ok: false, message: WORKING_CANNOT_ADOPT };
+      if (status.group !== "review") return { ok: false, message: ADOPT_REQUIRES_REVIEW };
+      if (!status.canAdoptPlan) return { ok: false, message: ADOPT_REQUIRES_PLAN_INTENT };
+      const now = new Date().toISOString();
+      const adoptedPlan: FatiaoAdoptedPlan = {
+        attemptId: attempt.id,
+        round: attempt.round,
+        threadId: attempt.threadId,
+        runId: attempt.runId,
+        summary,
+        at: now,
+      };
+      const decision: FatiaoPlanAdoptedDecision = { kind: "plan_adopted", ...adoptedPlan };
+      const nextCard: FatiaoCard = {
+        ...card,
+        adoptedPlan,
+        decisions: [...card.decisions, decision],
+        activeAttempt: null,
+        updatedAt: now,
+        version: nextCardVersion(card),
+      };
+      const save = await saveFatiaoCard({
+        store: context.store,
+        card: nextCard,
+        expectedRevision: record.revision,
+      });
+      if (save.status === "saved") {
+        putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
+        return { ok: true };
+      }
+      return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
+    },
+
+    switchToManualFromReview: async (cardId) => {
+      const state = get();
+      const context = getReadyContextFromState(state);
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
+      const record = state.cards[cardId];
+      if (record === undefined || record.card.deletedAt !== null) {
+        return { ok: false, message: CARD_MISSING_MESSAGE };
+      }
+      const card = record.card;
+      if (card.decision !== null) return { ok: false, message: CARD_ALREADY_ENDED };
+      if (card.pendingDispatch !== null) return { ok: false, message: PENDING_DISPATCH_EXISTS };
+      const attempt = card.activeAttempt;
+      if (attempt !== null && (attempt.status === "unknown" || attempt.status === "pending")) {
+        return { ok: false, message: UNKNOWN_DISPATCH_LOCK };
+      }
+      const status = cardStatusFor(state, card);
+      if (status.group === "working" || status.group === "action") {
+        return { ok: false, message: SWITCH_MANUAL_BLOCKED };
+      }
+      if (status.hint === "reconcile" || status.hint === "reconcile_round") {
+        return { ok: false, message: RECONCILE_CANNOT_DECIDE };
+      }
+      if (attempt === null && (card.progress ?? "todo") === "in_progress") return { ok: true };
+      const now = new Date().toISOString();
+      const nextCard: FatiaoCard = {
+        ...card,
+        activeAttempt: null,
+        progress: "in_progress",
+        updatedAt: now,
+        version: nextCardVersion(card),
       };
       const save = await saveFatiaoCard({
         store: context.store,
@@ -1739,7 +2975,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     moveCard: async (cardId, lane, rank) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
       if (
@@ -1752,9 +2988,16 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       ) {
         return { ok: false, message: CARD_CANNOT_MOVE };
       }
+      if (!Number.isFinite(rank)) return { ok: false, message: CARD_CANNOT_MOVE };
       if (record.card.lane === lane && record.card.rank === rank) return { ok: true };
       const now = new Date().toISOString();
-      const nextCard: FatiaoCard = { ...record.card, lane, rank, updatedAt: now };
+      const nextCard: FatiaoCard = {
+        ...record.card,
+        lane,
+        rank,
+        updatedAt: now,
+        version: nextCardVersion(record.card),
+      };
       const save = await saveFatiaoCard({
         store: context.store,
         card: nextCard,
@@ -1770,7 +3013,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     arrangeLane: async (lane, orderedIds) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const ranks = rebalanceRanks(orderedIds);
       for (const id of orderedIds) {
         const currentState = get();
@@ -1795,6 +3038,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           lane,
           rank,
           updatedAt: now,
+          version: nextCardVersion(record.card),
         };
         const save = await saveFatiaoCard({
           store: context.store,
@@ -1949,10 +3193,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         ...card,
         activeAttempt: nextPointer,
         updatedAt: now,
+        version: nextCardVersion(card),
       };
       const context = getReadyContextFromState(get());
       if (context === null) {
-        return { ok: false, status: "error", message: NOT_READY };
+        return { ok: false, status: "error", message: storeNotReadyMessage(get()) };
       }
       const attemptRecord = await readFatiaoAttemptForUpdate(context.store, card, attempt.id);
       if (attemptRecord !== null) {
@@ -1995,7 +3240,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     reconcilePendingDispatch: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, status: "error", message: NOT_READY };
+      if (context === null) {
+        return { ok: false, status: "error", message: storeNotReadyMessage(state) };
+      }
       const record = state.cards[cardId];
       if (record === undefined)
         return { ok: false, status: "error", message: CARD_MISSING_MESSAGE };
@@ -2073,6 +3320,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           threadBinding:
             card.threadBinding?.threadId === pending.threadId ? null : card.threadBinding,
           updatedAt: now,
+          version: nextCardVersion(card),
         };
         const save = await saveFatiaoCard({
           store: context.store,
@@ -2212,6 +3460,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         intent: pending.intent,
         round: Math.max(card.round, pending.round),
         updatedAt: now,
+        version: nextCardVersion(card),
       };
       const save = await saveFatiaoCard({
         store: context.store,
@@ -2236,7 +3485,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     markPendingDraft: async (cardId, pendingDraft) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
       const now = new Date().toISOString();
@@ -2248,6 +3497,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           projectId: pendingDraft.projectId,
         },
         updatedAt: now,
+        version: nextCardVersion(record.card),
       };
       const save = await saveFatiaoCard({
         store: context.store,
@@ -2264,7 +3514,9 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     reconcilePendingDraft: async (cardId) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, status: "error", message: NOT_READY };
+      if (context === null) {
+        return { ok: false, status: "error", message: storeNotReadyMessage(state) };
+      }
       const record = state.cards[cardId];
       if (record === undefined) {
         return { ok: false, status: "error", message: CARD_MISSING_MESSAGE };
@@ -2355,7 +3607,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         environmentId: pending.environmentId,
         projectId: pending.projectId,
         threadMode: "new",
-        intent: record.card.intent,
+        intent: record.card.intent ?? "research",
         title: record.card.title,
         prompt,
         acceptance: record.card.acceptance,
@@ -2399,6 +3651,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         target,
         round,
         updatedAt: now,
+        version: nextCardVersion(record.card),
       };
       const save = await saveFatiaoCard({
         store: context.store,
@@ -2422,10 +3675,13 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     dispatchCard: async (input) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: DISPATCH_NOT_CONFIGURED };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[input.cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
       const card = record.card;
+      if (card.manualOnly === true) {
+        return { ok: false, message: MANUAL_ONLY_DISPATCH };
+      }
       if (card.pendingDispatch !== null) {
         return { ok: false, message: PENDING_DISPATCH_EXISTS };
       }
@@ -2446,6 +3702,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const prompt = input.prompt.trim();
       if (prompt.length === 0) return { ok: false, message: DISPATCH_EMPTY_PROMPT };
       if (
+        context.config !== null &&
         input.target.environmentId === context.config.environmentId &&
         input.target.projectId === context.config.projectId
       ) {
@@ -2492,10 +3749,14 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const attemptId = randomUUID();
       const commandId = CommandId.make(randomUUID());
       const messageId = newMessageId();
-      const dispatchCard: FatiaoCard =
-        input.intent !== undefined ? { ...card, intent: input.intent } : card;
+      const preparedCard: FatiaoCard = {
+        ...card,
+        ...(input.intent === undefined ? {} : { intent: input.intent }),
+        ...(input.adoptedPlan === undefined ? {} : { adoptedPlan: input.adoptedPlan }),
+      };
       const prepared = prepareFatiaoDispatch({
-        card: dispatchCard,
+        card: preparedCard,
+        intent: preparedCard.intent ?? undefined,
         target: input.target,
         workspace: input.workspace,
         prompt,
@@ -2527,10 +3788,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       }
       set((current) => ({ busy: { ...current.busy, [input.cardId]: true } }));
       const cardWithPending: FatiaoCard = {
-        ...card,
+        ...preparedCard,
         pendingDispatch: prepared.pending,
         target: input.target,
         updatedAt: now,
+        version: nextCardVersion(card),
       };
       const placeholder = await saveFatiaoCard({
         store: context.store,
@@ -2554,7 +3816,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         cardCreatedAt: card.createdAt,
       });
       if (attemptWrite.status !== "saved") {
-        const rollbackCard: FatiaoCard = { ...card, updatedAt: new Date().toISOString() };
+        const rollbackCard: FatiaoCard = {
+          ...card,
+          updatedAt: new Date().toISOString(),
+          version: nextCardVersion(cardWithPending),
+        };
         const rollback = await saveFatiaoCard({
           store: context.store,
           card: rollbackCard,
@@ -2681,9 +3947,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           updatedAt: now,
         },
         updatedAt: now,
+        version: nextCardVersion(card),
       };
       const save = await (async () => {
-        const context = getReadyContextFromState(get());
+        const currentState = get();
+        const context = getReadyContextFromState(currentState);
         if (context === null) return null;
         return saveFatiaoCard({
           store: context.store,
@@ -2691,7 +3959,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
           expectedRevision: record.revision,
         });
       })();
-      if (save === null) return { ok: false, message: NOT_READY };
+      if (save === null) return { ok: false, message: storeNotReadyMessage(get()) };
       if (save.status === "saved") {
         putCardRecord({ card: nextCard, path: record.path, revision: save.revision! });
         set((current) => ({
@@ -2705,7 +3973,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
     returnCard: async (input) => {
       const state = get();
       const context = getReadyContextFromState(state);
-      if (context === null) return { ok: false, message: NOT_READY };
+      if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[input.cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
       const card = record.card;
@@ -2816,6 +4084,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         pendingDispatch: prepared.pending,
         decisions: [...card.decisions, returnedDecision],
         updatedAt: now,
+        version: nextCardVersion(card),
       };
       const placeholder = await saveFatiaoCard({
         store: context.store,
@@ -2841,7 +4110,11 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
         cardCreatedAt: card.createdAt,
       });
       if (attemptWrite.status !== "saved") {
-        const rollback: FatiaoCard = { ...card, updatedAt: new Date().toISOString() };
+        const rollback: FatiaoCard = {
+          ...card,
+          updatedAt: new Date().toISOString(),
+          version: nextCardVersion(cardWithPending),
+        };
         const saved = await saveFatiaoCard({
           store: context.store,
           card: rollback,
@@ -2886,7 +4159,7 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
 });
 
 async function readFatiaoAttemptForUpdate(
-  store: ReturnType<typeof createFatiaoFileStore>["store"],
+  store: FatiaoFileStore,
   card: Pick<FatiaoCard, "id" | "createdAt">,
   attemptId: string,
 ): Promise<(FatiaoAttempt & { readonly revision: string }) | null> {
@@ -2896,10 +4169,6 @@ async function readFatiaoAttemptForUpdate(
   const attempt = parseFatiaoAttempt(read.contents ?? "");
   if (attempt === null) return null;
   return { ...attempt, revision: fileContentRevision(read.contents ?? "") };
-}
-
-function serializeCard(card: FatiaoCard): string {
-  return `${JSON.stringify(card, null, 2)}\n`;
 }
 
 function clearAcceptanceScopeInState(state: FatiaoStoreState, cardId: string) {
@@ -2932,9 +4201,13 @@ export function fatiaoShellForCard(card: FatiaoCard) {
           }
         : null;
   if (binding === null) return null;
-  return appAtomRegistry.get(
-    environmentThreadShells.quietThreadShellAtom(
-      scopeThreadRef(binding.environmentId, binding.threadId),
-    ),
-  );
+  try {
+    return appAtomRegistry.get(
+      environmentThreadShells.quietThreadShellAtom(
+        scopeThreadRef(binding.environmentId, binding.threadId),
+      ),
+    );
+  } catch {
+    return null;
+  }
 }

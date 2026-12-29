@@ -1,13 +1,21 @@
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
-import type { FatiaoCard, FatiaoIntent, FatiaoSourceRef } from "@t3tools/shared/fatiaoStorage";
+import type {
+  FatiaoAdoptedPlan,
+  FatiaoCard,
+  FatiaoIntent,
+  FatiaoSourceRef,
+} from "@t3tools/shared/fatiaoStorage";
 
 import { INTENT_INSTRUCTIONS } from "./constants";
 
 export function buildDefaultDispatchPrompt(input: {
-  readonly card: Pick<FatiaoCard, "title" | "body" | "acceptance" | "sourceRefs">;
+  readonly card: Pick<FatiaoCard, "title" | "body" | "acceptance" | "sourceRefs"> & {
+    readonly adoptedPlan?: FatiaoAdoptedPlan | null | undefined;
+  };
   readonly intent: FatiaoIntent;
   readonly selectedSourceRefIds: ReadonlyArray<string>;
+  readonly adoptedPlan?: FatiaoAdoptedPlan | null | undefined;
 }): string {
   const { card, intent, selectedSourceRefIds } = input;
   const sections: string[] = [];
@@ -17,6 +25,17 @@ export function buildDefaultDispatchPrompt(input: {
   if (body && body !== title) sections.push(body);
   const acceptance = card.acceptance.trim();
   if (acceptance) sections.push(`验收目标：${acceptance}`);
+
+  const adoptedPlan = input.adoptedPlan ?? card.adoptedPlan ?? null;
+  if (intent === "implement" && adoptedPlan !== null) {
+    const summary = adoptedPlan.summary.trim();
+    if (summary.length > 0) {
+      sections.push(
+        `已采纳方案（第 ${adoptedPlan.round} 轮，采纳于 ${adoptedPlan.at}）：\n\n${summary}`,
+      );
+    }
+  }
+
   sections.push(INTENT_INSTRUCTIONS[intent]);
 
   const selectedIds = new Set(selectedSourceRefIds);
