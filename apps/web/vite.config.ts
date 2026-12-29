@@ -562,6 +562,10 @@ export default defineConfig(({ command, mode }) => {
       emptyOutDir: true,
       manifest: true,
       sourcemap: buildSourcemap,
+      assetsInlineLimit: (filePath) =>
+        /[/\\]features[/\\]fatiao[/\\]themes[/\\]assets[/\\]stickers[/\\]/u.test(filePath)
+          ? false
+          : undefined,
       ...(builtDev ? { watch: { exclude: rolldownWatchExclude } } : {}),
       rolldownOptions: {
         input: ["index.html", "epub-preview.html"],

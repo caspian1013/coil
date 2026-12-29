@@ -541,7 +541,7 @@ it.layer(layerTest, { excludeTestServices: true })("FatiaoStorageLive", (it) => 
           project: {
             environmentId,
             projectId,
-            projectTitle: "瓦力",
+            projectTitle: "示例项目",
           },
           progress: "in_progress",
           plannedDate: "2026-12-29",
@@ -593,7 +593,7 @@ describe("parseFatiaoCard compatibility", () => {
   const legacyTarget = {
     environmentId,
     projectId,
-    projectTitle: "瓦力",
+    projectTitle: "示例项目",
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     runtimeMode: "approval-required",
     interactionMode: "default",
@@ -641,7 +641,7 @@ describe("parseFatiaoCard compatibility", () => {
     const idea = parseFatiaoCard(legacyRaw());
     expect(idea).not.toBeNull();
     expect(idea).toMatchObject({
-      project: { environmentId, projectId, projectTitle: "瓦力" },
+      project: { environmentId, projectId, projectTitle: "示例项目" },
       progress: "todo",
       plannedDate: null,
       manualOnly: false,
@@ -775,7 +775,7 @@ describe("Fatiao export bundles and import planning", () => {
       target: {
         environmentId,
         projectId,
-        projectTitle: "瓦力",
+        projectTitle: "示例项目",
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         runtimeMode: "approval-required",
         interactionMode: "default",

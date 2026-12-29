@@ -91,7 +91,7 @@ function makeAttempt(card: FatiaoCard, overrides: Partial<FatiaoAttempt> = {}): 
     target: {
       environmentId,
       projectId,
-      projectTitle: "瓦力",
+      projectTitle: "示例项目",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",
@@ -134,7 +134,7 @@ function resolvedTarget(
   return {
     environmentId: targetEnvironmentId,
     projectId: targetProjectId,
-    projectTitle: "瓦力",
+    projectTitle: "示例项目",
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     runtimeMode: "approval-required",
     interactionMode: "default",
@@ -148,7 +148,7 @@ function makeCard(overrides: Partial<FatiaoCard> = {}): FatiaoCard {
     title: "找产品确认入口文案",
     body: "",
     sourceRefs: [],
-    project: { environmentId, projectId, projectTitle: "瓦力" },
+    project: { environmentId, projectId, projectTitle: "示例项目" },
     target: null,
     intent: null,
     progress: "todo",
@@ -205,7 +205,7 @@ describe("captureQuickIdea", () => {
     const store = useFatiaoStore.getState();
     const created = await store.captureQuickIdea({
       text: "找产品确认入口文案",
-      project: { environmentId, projectId, projectTitle: "瓦力" },
+      project: { environmentId, projectId, projectTitle: "示例项目" },
       plannedDate: "2026-12-29",
     });
     expect(created.ok).toBe(true);
@@ -223,7 +223,7 @@ describe("captureQuickIdea", () => {
       plannedDate: "2026-12-29",
       version: 1,
       round: 0,
-      project: { environmentId, projectId, projectTitle: "瓦力" },
+      project: { environmentId, projectId, projectTitle: "示例项目" },
     });
     expect(card.activeAttempt).toBeNull();
     expect(card.decisions).toEqual([]);
@@ -236,7 +236,7 @@ describe("captureQuickIdea", () => {
     expect(storedCard(legacyTarget.createdIds[0]!).project).toEqual({
       environmentId,
       projectId,
-      projectTitle: "瓦力",
+      projectTitle: "示例项目",
     });
     expect(storedCard(legacyTarget.createdIds[0]!).plannedDate).toBeNull();
 
@@ -463,6 +463,40 @@ describe("manual decisions", () => {
     expect(storedCard(cancelled.id).decisions.at(-1)?.kind).toBe("reopened");
 
     expect(await useFatiaoStore.getState().reopenCard(cancelled.id)).toEqual({ ok: true });
+
+    await seedCard({ id: "card-existing-progress", progress: "in_progress", rank: 2048 });
+    const completedToProgress = await seedCard({
+      id: "card-completed-to-progress",
+      decision: { kind: "completed", at: CREATED_AT, note: "done" },
+      decisions: [{ kind: "completed", at: CREATED_AT, note: "done" }],
+      progress: "todo",
+      rank: 1024,
+    });
+    expect(
+      await useFatiaoStore.getState().reopenCard(completedToProgress.id, "in_progress"),
+    ).toEqual({ ok: true });
+    const afterProgress = storedCard(completedToProgress.id);
+    expect(afterProgress).toMatchObject({
+      decision: null,
+      progress: "in_progress",
+      rank: 3072,
+    });
+    expect(afterProgress.decisions.at(-1)?.kind).toBe("reopened");
+    expect(afterProgress.version).toBe(2);
+
+    const completedToRanked = await seedCard({
+      id: "card-completed-to-ranked",
+      decision: { kind: "completed", at: CREATED_AT, note: "done" },
+      decisions: [{ kind: "completed", at: CREATED_AT, note: "done" }],
+    });
+    expect(await useFatiaoStore.getState().reopenCard(completedToRanked.id, "todo", 4096)).toEqual({
+      ok: true,
+    });
+    expect(storedCard(completedToRanked.id)).toMatchObject({
+      decision: null,
+      progress: "todo",
+      rank: 4096,
+    });
   });
 });
 
@@ -514,7 +548,7 @@ describe("manual progress and ownership", () => {
     const target = resolvedTarget();
     const card = await seedCard({
       id: "card-owner",
-      project: { environmentId, projectId, projectTitle: "瓦力" },
+      project: { environmentId, projectId, projectTitle: "示例项目" },
       target,
       activeAttempt: pointer,
       threadBinding: { environmentId, projectId, threadId },

@@ -21,6 +21,8 @@ import { useClientSettings } from "../../../hooks/useSettings";
 import { textDirection } from "../../../textDirection";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { useFatiaoStore, type FatiaoImportStrategy } from "../store";
+import { CoilThemeSettingsSection } from "../themes/CoilThemeSettingsSection";
+import { useCoilThemeStore } from "../themes/themeStore";
 import { useLocalTodayIso } from "../useLocalToday";
 import { FatiaoQuarantinedDataSection, FatiaoStorageSection } from "./FatiaoDataSetup";
 
@@ -51,6 +53,7 @@ export interface FatiaoSettingsDialogProps {
 export function FatiaoSettingsDialog(props: FatiaoSettingsDialogProps) {
   const gt = useGT();
   const todayIso = useLocalTodayIso();
+  const coilThemeId = useCoilThemeStore((state) => state.settings.themeId);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const cards = useFatiaoStore((state) => state.cards);
   const issues = useFatiaoStore((state) => state.issues);
@@ -172,7 +175,10 @@ export function FatiaoSettingsDialog(props: FatiaoSettingsDialogProps) {
         if (!open) props.onClose();
       }}
     >
-      <DialogPopup className="sm:w-[min(44rem,92vw)] sm:max-w-[44rem]">
+      <DialogPopup
+        className="sm:w-[min(44rem,92vw)] sm:max-w-[44rem]"
+        data-coil-theme={coilThemeId}
+      >
         <DialogHeader>
           <DialogTitle>
             <span className="flex items-center gap-2">
@@ -186,6 +192,10 @@ export function FatiaoSettingsDialog(props: FatiaoSettingsDialogProps) {
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-5">
+            <CoilThemeSettingsSection />
+
+            <div className="h-px bg-border/60" />
+
             <FatiaoStorageSection />
 
             <div className="h-px bg-border/60" />

@@ -2,7 +2,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
-import { useGT, T } from "gt-react";
+import { useGT, useMessages, T } from "gt-react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -53,6 +53,9 @@ import {
   useFatiaoQuickCaptureStore,
 } from "../quickCaptureStore";
 import { useFatiaoStore } from "../store";
+import { coilQuickPlaceholder, resolveCoilCompanion } from "../themes/copy";
+import { CoilCompanionAvatar } from "../themes/luluLumeiArt";
+import { useCoilThemeStore } from "../themes/themeStore";
 import { useLocalTodayIso } from "../useLocalToday";
 
 const OPEN_OVERLAY_SELECTOR =
@@ -109,6 +112,7 @@ export function FatiaoQuickCaptureDialog() {
 
 function FatiaoQuickCaptureDialogContent() {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const formId = useId();
   const todayIso = useLocalTodayIso();
@@ -120,6 +124,10 @@ function FatiaoQuickCaptureDialogContent() {
   const setPendingQuickInput = useFatiaoStore((state) => state.setPendingQuickInput);
   const saveCardEdits = useFatiaoStore((state) => state.saveCardEdits);
   const setCardManualOnly = useFatiaoStore((state) => state.setCardManualOnly);
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const triggerCoilBubble = useCoilThemeStore((state) => state.triggerBubble);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
 
   const projectOptions = buildFatiaoProjectOptions({
     projects,
@@ -143,6 +151,8 @@ function FatiaoQuickCaptureDialogContent() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const coilAvatarSlot = title.trim().length > 0 ? "listen" : "idle";
+  const coilPlaceholder = coilActive ? coilQuickPlaceholder(coilSettings, m) : gt`随手记一件事…`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the quick capture title when the dialog opens
   useEffect(() => {
@@ -195,6 +205,7 @@ function FatiaoQuickCaptureDialogContent() {
             failures.push(manualResult.message ?? gt`仅自己处理设置未能保存`);
           }
         }
+        if (coilActive) triggerCoilBubble("noted");
         setBusy(false);
         closeFatiaoQuickCapture();
         let toastId: ReturnType<typeof toastManager.add> | undefined;
@@ -228,12 +239,27 @@ function FatiaoQuickCaptureDialogContent() {
         if (!open && !busy) closeFatiaoQuickCapture();
       }}
     >
-      <DialogPopup className="sm:w-[min(34rem,92vw)] sm:max-w-lg">
+      <DialogPopup
+        className="sm:w-[min(34rem,92vw)] sm:max-w-lg"
+        data-coil-theme={coilSettings.themeId}
+      >
         <DialogHeader>
           <DialogTitle>
-            <span className="flex items-center gap-2">
+            <span className="flex w-full items-center gap-2 pe-8">
               <PlusIcon aria-hidden className="size-4 text-primary" />
               <T>随手记一条</T>
+              {coilActive ? (
+                <>
+                  <span className="flex-1" />
+                  <CoilCompanionAvatar
+                    character={coilCompanion.companionCharacter}
+                    slot={coilAvatarSlot}
+                    size={36}
+                    label={gt`戳一下搭档`}
+                    onClick={() => triggerCoilBubble("poke")}
+                  />
+                </>
+              ) : null}
             </span>
           </DialogTitle>
           <DialogDescription>
@@ -255,8 +281,8 @@ function FatiaoQuickCaptureDialogContent() {
               size="lg"
               value={title}
               maxLength={180}
-              placeholder={gt`随手记一件事…`}
-              aria-label={gt`随手记一件事`}
+              placeholder={coilPlaceholder}
+              aria-label={coilActive ? coilPlaceholder : gt`随手记一件事`}
               autoComplete="off"
               onChange={(event) => {
                 setTitle(event.target.value);

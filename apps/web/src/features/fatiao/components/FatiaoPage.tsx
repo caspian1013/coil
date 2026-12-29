@@ -8,7 +8,7 @@ import type {
   FatiaoProjectRef,
 } from "@t3tools/shared/fatiaoStorage";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT, T, Var } from "gt-react";
+import { useGT, useMessages, T, Var } from "gt-react";
 import {
   ChevronRightIcon,
   CircleDotIcon,
@@ -70,13 +70,27 @@ import {
   isFatiaoEndedGroup,
   isFatiaoMineGroup,
   isPlannedForTodayOrOverdue,
+  localTodayIsoDate,
   type FatiaoBoardColumn,
   type FatiaoCardStatus,
 } from "../status";
 import { useFatiaoStore, type FatiaoDispatchResult, type FatiaoUndoSnapshot } from "../store";
+import {
+  coilDispatchBubble,
+  coilEmptyStateTitle,
+  coilTimeOfDayGreeting,
+  resolveCoilCompanion,
+} from "../themes/copy";
+import { CoilCoupleIllustration } from "../themes/luluLumeiArt";
+import { readCoilLastGreetingDate, writeCoilLastGreetingDate } from "../themes/themePersistence";
+import { useCoilThemeStore } from "../themes/themeStore";
 import { useFatiaoCardStatuses } from "../useFatiao";
 import { useLocalTodayIso } from "../useLocalToday";
+import { CoilCompanionPill } from "./CoilCompanionPill";
+import { CoilCompanionStage } from "./CoilCompanionStage";
 import { CoilIcon } from "./CoilIcon";
+import { CoilOrangeNestDialog } from "./CoilOrangeNestDialog";
+import { CoilSpeechBubble } from "./CoilSpeechBubble";
 import { FatiaoBoard } from "./FatiaoBoard";
 import { FatiaoDetailSheet } from "./FatiaoDetailSheet";
 import { FatiaoDispatchDialog } from "./FatiaoDispatchDialog";
@@ -228,6 +242,7 @@ export function SpringPage(props: SpringPageProps) {
 
 function FatiaoPageContent(props: SpringPageProps) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const projects = useProjects();
   const todayIso = useLocalTodayIso();
@@ -261,6 +276,15 @@ function FatiaoPageContent(props: SpringPageProps) {
   const savePendingCapture = useFatiaoStore((state) => state.savePendingCapture);
   const { statuses, shellsByCardId } = useFatiaoCardStatuses();
 
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const coilDailyOranges = useCoilThemeStore((state) => state.dailyOranges);
+  const coilWallet = useCoilThemeStore((state) => state.wallet);
+  const syncCoilDailyOranges = useCoilThemeStore((state) => state.syncDailyOranges);
+  const seedTodayOrangesIfFresh = useCoilThemeStore((state) => state.seedTodayOrangesIfFresh);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
+  const coilOrangesToday = coilDailyOranges.date === todayIso ? coilDailyOranges.count : 0;
+
   const [projectFilter, setProjectFilter] = useState("all");
   const [quickFilter, setQuickFilter] = useState<"all" | "today" | "unassigned">("all");
   const [composerToday, setComposerToday] = useState(false);
@@ -276,6 +300,7 @@ function FatiaoPageContent(props: SpringPageProps) {
     readonly adoptedPlan?: FatiaoAdoptedPlan | null;
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [orangeNestOpen, setOrangeNestOpen] = useState(false);
   const [endedFilter, setEndedFilter] = useState<"completed" | "cancelled" | "all">("completed");
   const [doneQuery, setDoneQuery] = useState("");
   const [graceEntries, setGraceEntries] = useState<Readonly<Record<string, FatiaoGraceEntry>>>({});
@@ -292,6 +317,31 @@ function FatiaoPageContent(props: SpringPageProps) {
     return () => {
       for (const timeoutId of timers.values()) window.clearTimeout(timeoutId);
       timers.clear();
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets the daily orange counter when the local date rolls over
+  useEffect(() => {
+    syncCoilDailyOranges(todayIso);
+  }, [syncCoilDailyOranges, todayIso]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fires the once-per-day local greeting bubble synced to localStorage
+  useEffect(() => {
+    if (!coilActive || coilSettings.quietMode) return;
+    if (readCoilLastGreetingDate() === todayIso) return;
+    writeCoilLastGreetingDate(todayIso);
+    const greeting = coilTimeOfDayGreeting(coilSettings, new Date().getHours(), m);
+    if (greeting === null) return;
+    useCoilThemeStore.getState().triggerReactionBubble({
+      text: greeting.text,
+      stickerId: greeting.stickerId,
+    });
+  }, [coilActive, coilSettings, m, todayIso]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the transient companion bubble when the Coil page unmounts
+  useEffect(() => {
+    return () => {
+      useCoilThemeStore.getState().dismissBubble();
     };
   }, []);
 
@@ -320,13 +370,21 @@ function FatiaoPageContent(props: SpringPageProps) {
       ) {
         return;
       }
-      if (detailCardId !== null || dispatchOpen || settingsOpen || hasOpenOverlay()) return;
+      if (
+        detailCardId !== null ||
+        dispatchOpen ||
+        settingsOpen ||
+        orangeNestOpen ||
+        hasOpenOverlay()
+      ) {
+        return;
+      }
       event.preventDefault();
       quickInputRef.current?.focus();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [props.view, detailCardId, dispatchOpen, settingsOpen]);
+  }, [props.view, detailCardId, dispatchOpen, settingsOpen, orangeNestOpen]);
 
   const storageConfigIssue =
     (storageMode === "file_dir" && config === null) ||
@@ -385,6 +443,30 @@ function FatiaoPageContent(props: SpringPageProps) {
   const unassignedCount = projectOpenCards.filter(
     (record) => fatiaoCardOwnership(record.card) === null,
   ).length;
+  const coilWorkingCount = projectOpenCards.filter((record) => {
+    const group = statuses.get(record.card.id)?.group;
+    return group === "in_progress" || group === "working";
+  }).length;
+  const coilOverdueCount = projectOpenCards.filter((record) => {
+    const planned = record.card.plannedDate ?? null;
+    return planned !== null && planned < todayIso;
+  }).length;
+  const coilCompletedToday = allCards.filter((record) => {
+    const card = record.card;
+    if (card.deletedAt !== null) return false;
+    const decision = card.decision;
+    if (decision === null || decision.kind === "cancelled") return false;
+    const at = new Date(decision.at);
+    return !Number.isNaN(at.getTime()) && localTodayIsoDate(at) === todayIso;
+  }).length;
+  const coilAcceptedToday = allCards.filter((record) => {
+    const card = record.card;
+    if (card.deletedAt !== null) return false;
+    const decision = card.decision;
+    if (decision === null || decision.kind !== "accepted") return false;
+    const at = new Date(decision.at);
+    return !Number.isNaN(at.getTime()) && localTodayIsoDate(at) === todayIso;
+  }).length;
   const canFilterUnassigned = activeFilter === "all" || activeFilter === "unassigned";
   const effectiveQuickFilter =
     quickFilter === "unassigned" && !canFilterUnassigned ? "all" : quickFilter;
@@ -395,11 +477,51 @@ function FatiaoPageContent(props: SpringPageProps) {
         ? projectOpenCards.filter((record) => isPlannedForTodayOrOverdue(record.card, todayIso))
         : projectOpenCards.filter((record) => fatiaoCardOwnership(record.card) === null);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- credits starter oranges once when lulu-lumei is first activated after today's completions
+  useEffect(() => {
+    if (!coilActive || coilCompletedToday <= 0) return;
+    seedTodayOrangesIfFresh(todayIso, coilCompletedToday);
+  }, [coilActive, coilCompletedToday, seedTodayOrangesIfFresh, todayIso]);
+
+  const endedRecords = projectFilteredCards.filter((record) => {
+    const status = statuses.get(record.card.id);
+    return status !== undefined && isFatiaoEndedGroup(status.group);
+  });
+  const endedCompleted = endedRecords.filter(
+    (record) => statuses.get(record.card.id)?.group === "completed",
+  );
+  const endedCancelled = endedRecords.filter(
+    (record) => statuses.get(record.card.id)?.group === "cancelled",
+  );
+  const doneLane = endedCompleted
+    .filter((record) => {
+      if (effectiveQuickFilter === "all") return true;
+      if (effectiveQuickFilter === "today") {
+        const card = record.card;
+        if (isPlannedForTodayOrOverdue(card, todayIso)) return true;
+        const decisionAt = card.decision?.at;
+        if (decisionAt === undefined) return false;
+        const at = new Date(decisionAt);
+        return !Number.isNaN(at.getTime()) && localTodayIsoDate(at) === todayIso;
+      }
+      return fatiaoCardOwnership(record.card) === null;
+    })
+    .sort((left, right) => {
+      const leftDecision = left.card.decision?.at ?? left.card.updatedAt;
+      const rightDecision = right.card.decision?.at ?? right.card.updatedAt;
+      return (
+        rightDecision.localeCompare(leftDecision) ||
+        right.card.updatedAt.localeCompare(left.card.updatedAt) ||
+        right.card.id.localeCompare(left.card.id)
+      );
+    });
+
   const lanes = (() => {
     const columns: Record<FatiaoBoardColumn, FatiaoCardRecord[]> = {
       todo: [],
       in_progress: [],
       mine: [],
+      done: [],
     };
     for (const record of quickFilteredOpenCards) {
       const status = statuses.get(record.card.id);
@@ -434,6 +556,7 @@ function FatiaoPageContent(props: SpringPageProps) {
           left.card.id.localeCompare(right.card.id)
         );
       }),
+      done: doneLane,
     };
   })();
 
@@ -460,16 +583,6 @@ function FatiaoPageContent(props: SpringPageProps) {
     };
   })();
 
-  const endedRecords = projectFilteredCards.filter((record) => {
-    const status = statuses.get(record.card.id);
-    return status !== undefined && isFatiaoEndedGroup(status.group);
-  });
-  const endedCompleted = endedRecords.filter(
-    (record) => statuses.get(record.card.id)?.group === "completed",
-  );
-  const endedCancelled = endedRecords.filter(
-    (record) => statuses.get(record.card.id)?.group === "cancelled",
-  );
   const doneQueryNormalized = doneQuery.trim().toLocaleLowerCase();
   const doneCards = (
     endedFilter === "completed"
@@ -592,6 +705,33 @@ function FatiaoPageContent(props: SpringPageProps) {
         showToast("error", gt`还不能完成`, result.message);
         return;
       }
+      useCoilThemeStore.getState().recordOrangeEarned(todayIso);
+      useCoilThemeStore.getState().triggerBubble("completed");
+      if (props.view === "tasks" && layout === "grid") {
+        let toastId: ReturnType<typeof toastManager.add> | undefined;
+        toastId = toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt`已完成`,
+            description: snapshotCard.title,
+            timeout: 6_000,
+            actionProps: {
+              children: gt`撤销`,
+              onClick: () => {
+                void undoCardDecision(cardId, result.undoSnapshot).then((undone) => {
+                  if (!undone.ok) {
+                    showToast("error", gt`撤销失败`, undone.message);
+                    return;
+                  }
+                  useCoilThemeStore.getState().undoOrangeEarned(todayIso);
+                  if (toastId !== undefined) toastManager.close(toastId);
+                });
+              },
+            },
+          }),
+        );
+        return;
+      }
       if (props.view === "tasks" || props.view === "mine") {
         addGraceEntry({
           card: snapshotCard,
@@ -635,6 +775,10 @@ function FatiaoPageContent(props: SpringPageProps) {
       removeGraceEntry(cardId);
       if (!result.ok) {
         showToast("error", gt`撤销失败`, result.message);
+        return;
+      }
+      if (entry.kind === "completed") {
+        useCoilThemeStore.getState().undoOrangeEarned(todayIso);
       }
     });
   };
@@ -663,12 +807,15 @@ function FatiaoPageContent(props: SpringPageProps) {
     });
   };
 
-  const handleReopen = (cardId: string) => {
+  const handleReopen = (cardId: string, progress?: FatiaoProgress, rank?: number) => {
     const card = useFatiaoStore.getState().cards[cardId]?.card;
-    void reopenCard(cardId).then((result) => {
+    void reopenCard(cardId, progress, rank).then((result) => {
       if (!result.ok) {
         showToast("error", gt`重开失败`, result.message);
         return;
+      }
+      if (card?.decision?.kind === "completed" || card?.decision?.kind === "accepted") {
+        useCoilThemeStore.getState().undoOrangeEarned(todayIso);
       }
       showToast("success", gt`已重开`, card?.title);
     });
@@ -786,6 +933,21 @@ function FatiaoPageContent(props: SpringPageProps) {
           },
         }),
       );
+      if (coilActive) {
+        const intent = card?.intent ?? null;
+        const text = coilDispatchBubble(coilSettings, intent, m);
+        if (text !== null) {
+          useCoilThemeStore.getState().triggerReactionBubble({
+            text,
+            stickerId:
+              intent === "research"
+                ? "study-glasses"
+                : intent === "plan"
+                  ? "fire-write"
+                  : "scooter-rush",
+          });
+        }
+      }
       return;
     }
     if (result.outcomeUnknown === true) {
@@ -880,6 +1042,7 @@ function FatiaoPageContent(props: SpringPageProps) {
       setPendingQuickInput("");
       setComposerProjectOverride(null);
       quickInputRef.current?.focus();
+      useCoilThemeStore.getState().triggerBubble("noted");
     });
   };
 
@@ -921,6 +1084,7 @@ function FatiaoPageContent(props: SpringPageProps) {
   };
 
   const openSettings = () => setSettingsOpen(true);
+  const openOrangeNest = () => setOrangeNestOpen(true);
 
   const listActions = {
     onOpen: openCard,
@@ -1061,7 +1225,14 @@ function FatiaoPageContent(props: SpringPageProps) {
       {...workspaceAreaProps("spring", 1, gt`Coil`)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col bg-background",
+          coilActive && "relative",
+        )}
+        data-coil-theme={coilSettings.themeId}
+        data-coil-skin={coilActive ? (coilSettings.stageSkin ?? "tangerine") : undefined}
+      >
         <WorkspacePageHeader electron={isElectron} className="border-b bg-background">
           <div className="flex min-w-0 items-center gap-2">
             <CoilIcon aria-hidden className="size-4 shrink-0 text-primary" />
@@ -1080,6 +1251,9 @@ function FatiaoPageContent(props: SpringPageProps) {
           </div>
           <div className="min-w-0 flex-1" />
           <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+            {coilActive ? (
+              <CoilCompanionPill onOpenSettings={openSettings} onOpenOrangeNest={openOrangeNest} />
+            ) : null}
             <Select
               value={activeFilter}
               onValueChange={(value) => {
@@ -1194,11 +1368,13 @@ function FatiaoPageContent(props: SpringPageProps) {
           </div>
         </WorkspacePageHeader>
 
+        {coilActive ? <CoilSpeechBubble /> : null}
+
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
           <div
             className={cn(
               "mx-auto flex w-full flex-col gap-4 px-4 pb-12 pt-5 sm:px-6",
-              isBoardView ? "max-w-[1280px]" : "max-w-3xl",
+              isBoardView ? "max-w-[1440px]" : "max-w-3xl",
             )}
           >
             <div className="sm:hidden">
@@ -1272,6 +1448,19 @@ function FatiaoPageContent(props: SpringPageProps) {
 
             {props.view === "tasks" ? (
               <>
+                {coilActive ? (
+                  <CoilCompanionStage
+                    openCount={openCount}
+                    workingCount={coilWorkingCount}
+                    mineCount={projectMineCount}
+                    todayRemaining={todayCount}
+                    completedToday={coilCompletedToday}
+                    overdueCount={coilOverdueCount}
+                    onJumpMine={() => changeView("mine")}
+                    onOpenSettings={openSettings}
+                    onOpenOrangeNest={openOrangeNest}
+                  />
+                ) : null}
                 <FatiaoQuickComposer
                   text={quickText}
                   onTextChange={(next) => {
@@ -1314,6 +1503,22 @@ function FatiaoPageContent(props: SpringPageProps) {
                       }
                     }}
                   />
+                  {coilActive ? (
+                    <button
+                      type="button"
+                      aria-label={gt`打开橘子小窝与表情图鉴`}
+                      onClick={openOrangeNest}
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-medium tabular-nums transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        coilWallet.balance > 0
+                          ? "border-warning/30 bg-warning/15 text-warning-foreground"
+                          : "border-border/70 bg-card/70 text-foreground",
+                      )}
+                    >
+                      <span aria-hidden>🍊</span>
+                      <span>{coilWallet.balance}</span>
+                    </button>
+                  ) : null}
                   {canFilterUnassigned ? (
                     <FilterPill
                       active={effectiveQuickFilter === "unassigned"}
@@ -1330,7 +1535,8 @@ function FatiaoPageContent(props: SpringPageProps) {
             {props.view === "tasks" ? (
               isBoardView ? (
                 <FatiaoBoard
-                  lanes={lanes}
+                  lanes={{ ...lanes, done: lanes.done.slice(0, 12) }}
+                  doneTotalCount={lanes.done.length}
                   statuses={statuses}
                   shellsByCardId={shellsByCardId}
                   projects={projects}
@@ -1341,6 +1547,7 @@ function FatiaoPageContent(props: SpringPageProps) {
                   selectedLane={selectedMobileLane}
                   onSelectLane={setSelectedMobileLane}
                   {...listActions}
+                  onViewEnded={() => changeView("ended")}
                   onSetProgress={handleSetProgress}
                   onArrangeProgress={(progress, orderedIds) => {
                     void arrangeProgressGroup(progress, orderedIds).then((result) => {
@@ -1360,12 +1567,28 @@ function FatiaoPageContent(props: SpringPageProps) {
                 />
               ) : (
                 <Empty size="compact" className="mx-auto max-w-md">
-                  <EmptyMedia variant="icon">
-                    <CoilIcon aria-hidden />
-                  </EmptyMedia>
+                  {coilActive ? (
+                    <CoilCoupleIllustration
+                      className="mb-1 w-48 max-w-full"
+                      label={gt`戳一下搭档`}
+                      onClick={() => useCoilThemeStore.getState().triggerBubble("poke")}
+                    />
+                  ) : (
+                    <EmptyMedia variant="icon">
+                      <CoilIcon aria-hidden />
+                    </EmptyMedia>
+                  )}
                   <EmptyHeader>
                     <EmptyTitle>
-                      {effectiveQuickFilter === "today" ? (
+                      {coilActive &&
+                      (effectiveQuickFilter === "today" ||
+                        (effectiveQuickFilter === "all" && activeFilter === "all")) ? (
+                        coilEmptyStateTitle(
+                          coilSettings,
+                          effectiveQuickFilter === "today" ? "today" : "all",
+                          m,
+                        )
+                      ) : effectiveQuickFilter === "today" ? (
                         <T>今天没有安排的事项</T>
                       ) : effectiveQuickFilter === "unassigned" ? (
                         <T>未分配里没有事项</T>
@@ -1405,12 +1628,24 @@ function FatiaoPageContent(props: SpringPageProps) {
                 />
               ) : (
                 <Empty size="compact" className="mx-auto max-w-md">
-                  <EmptyMedia variant="icon">
-                    <FileCheck2Icon aria-hidden />
-                  </EmptyMedia>
+                  {coilActive ? (
+                    <CoilCoupleIllustration
+                      className="mb-1 w-48 max-w-full"
+                      label={gt`戳一下搭档`}
+                      onClick={() => useCoilThemeStore.getState().triggerBubble("poke")}
+                    />
+                  ) : (
+                    <EmptyMedia variant="icon">
+                      <FileCheck2Icon aria-hidden />
+                    </EmptyMedia>
+                  )}
                   <EmptyHeader>
                     <EmptyTitle>
-                      <T>暂无需要你处理的事项</T>
+                      {coilActive ? (
+                        coilEmptyStateTitle(coilSettings, "mine", m)
+                      ) : (
+                        <T>暂无需要你处理的事项</T>
+                      )}
                     </EmptyTitle>
                     <EmptyDescription>
                       <T>Agent 有需要你决定、核对或验收的事项时，会出现在这里。</T>
@@ -1540,6 +1775,18 @@ function FatiaoPageContent(props: SpringPageProps) {
           adoptedPlan={dispatchRequest.adoptedPlan}
           onClose={() => setDispatchRequest(null)}
           onFinished={(result) => handleDispatchFinished(dispatchRequest.cardId, result)}
+        />
+      ) : null}
+
+      {coilActive && orangeNestOpen ? (
+        <CoilOrangeNestDialog
+          open={orangeNestOpen}
+          onClose={() => setOrangeNestOpen(false)}
+          completedToday={coilCompletedToday}
+          acceptedToday={coilAcceptedToday}
+          openCount={openCount}
+          overdueCount={coilOverdueCount}
+          todayOranges={coilOrangesToday}
         />
       ) : null}
 

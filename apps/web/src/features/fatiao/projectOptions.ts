@@ -1,5 +1,4 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { FatiaoCard, FatiaoProjectRef } from "@t3tools/shared/fatiaoStorage";
 
 import { PROJECT_ICON_COLORS } from "../../projectIconColors";
@@ -22,24 +21,6 @@ export function fatiaoTargetKey(target: {
   readonly projectId: string;
 }): string {
   return JSON.stringify([target.environmentId, target.projectId]);
-}
-
-export function parseFatiaoTargetKey(
-  key: string,
-): { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null {
-  if (key === FATIAO_UNASSIGNED_PROJECT_KEY) return null;
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
-      return null;
-    }
-    return {
-      environmentId: parsed[0] as EnvironmentId,
-      projectId: parsed[1] as ProjectId,
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function fatiaoCardOwnership(

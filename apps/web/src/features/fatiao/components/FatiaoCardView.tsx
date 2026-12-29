@@ -4,7 +4,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import type { FatiaoCard, FatiaoProgress, FatiaoProjectRef } from "@t3tools/shared/fatiaoStorage";
-import { useGT, T } from "gt-react";
+import { useGT, useMessages, T } from "gt-react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -56,6 +56,20 @@ import {
   type FatiaoProjectOption,
 } from "../projectOptions";
 import { isFatiaoEndedGroup, type FatiaoCardStatus } from "../status";
+import {
+  coilAgentAssistCta,
+  coilGraceUndoLabel,
+  coilWaitingLine,
+  coilWorkingHint,
+  resolveCoilCompanion,
+} from "../themes/copy";
+import { CoilCompanionAvatar } from "../themes/luluLumeiArt";
+import {
+  CoilCardStampBadge,
+  CoilCardStampMenuSub,
+  CoilCardStampPickerButton,
+} from "./CoilCardStamp";
+import { useCoilThemeStore } from "../themes/themeStore";
 
 export interface FatiaoProjectInfo {
   readonly label: string;
@@ -185,6 +199,10 @@ export function FatiaoStatusBadge({
   readonly status: FatiaoCardStatus;
   readonly shell: EnvironmentThreadShell | null;
 }) {
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const showWorkingAvatar =
+    coilCompanion.isActive && (status.group === "in_progress" || status.group === "working");
   return (
     <span
       className={cn(
@@ -192,7 +210,15 @@ export function FatiaoStatusBadge({
         statusToneClass(status),
       )}
     >
-      <StatusIcon status={status} shell={shell} />
+      {showWorkingAvatar ? (
+        <CoilCompanionAvatar
+          character={coilCompanion.companionCharacter}
+          slot="working"
+          size={16}
+        />
+      ) : (
+        <StatusIcon status={status} shell={shell} />
+      )}
       <span>{fatiaoStatusText(card, status, shell)}</span>
     </span>
   );
@@ -306,6 +332,27 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
   const cancelReason =
     decision?.kind === "cancelled" && decision.reason !== undefined ? decision.reason.trim() : "";
   const decisionAt = decision?.at ?? (isEnded ? card.updatedAt : null);
+  const m = useMessages();
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const triggerCoilBubble = useCoilThemeStore((state) => state.triggerBubble);
+  const cardStamps = useCoilThemeStore((state) => state.cardStamps);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
+  const coilWaiting =
+    !isEnded && coilActive && (status.group === "action" || status.group === "review")
+      ? coilWaitingLine(coilSettings, status.group, m)
+      : null;
+  const coilWorking =
+    !isEnded && coilActive && status.group === "working"
+      ? coilWorkingHint(coilSettings, card.intent, m)
+      : null;
+  const coilStatusNode =
+    coilWaiting !== null || coilWorking !== null ? (
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        {coilWaiting ?? coilWorking}
+      </p>
+    ) : null;
+  const coilAssistLabel = coilActive ? coilAgentAssistCta(coilSettings, m) : gt`请 Agent 帮忙`;
 
   let leftSlot: ReactNode;
   if (
@@ -324,7 +371,15 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
       />
     );
   } else if (status.group === "working") {
-    leftSlot = (
+    leftSlot = coilActive ? (
+      <CoilCompanionAvatar
+        character={coilCompanion.companionCharacter}
+        slot="working"
+        size={20}
+        label={gt`戳一下搭档`}
+        onClick={() => triggerCoilBubble("poke")}
+      />
+    ) : (
       <SharedTooltipTrigger
         side="top"
         label={gt`查看进度`}
@@ -345,21 +400,33 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
     status.group === "review" ||
     status.group === "abnormal"
   ) {
-    const Icon =
-      status.group === "action"
-        ? MessageSquareTextIcon
-        : status.group === "review"
-          ? FileCheck2Icon
-          : TriangleAlertIcon;
-    leftSlot = (
-      <Icon
-        aria-hidden
-        className={cn(
-          "size-4 shrink-0",
-          status.group === "review" ? "text-success-foreground" : "text-warning-foreground",
-        )}
-      />
-    );
+    if (coilActive && (status.group === "action" || status.group === "review")) {
+      leftSlot = (
+        <CoilCompanionAvatar
+          character={coilCompanion.companionCharacter}
+          slot="waiting"
+          size={20}
+          label={gt`戳一下搭档`}
+          onClick={() => triggerCoilBubble("poke")}
+        />
+      );
+    } else {
+      const Icon =
+        status.group === "action"
+          ? MessageSquareTextIcon
+          : status.group === "review"
+            ? FileCheck2Icon
+            : TriangleAlertIcon;
+      leftSlot = (
+        <Icon
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0",
+            status.group === "review" ? "text-success-foreground" : "text-warning-foreground",
+          )}
+        />
+      );
+    }
   } else if (status.group === "completed") {
     leftSlot = <CheckCircle2Icon aria-hidden className="size-4 shrink-0 text-success-foreground" />;
   } else if (status.group === "cancelled") {
@@ -566,19 +633,22 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
         props.onDispatch !== undefined ? (
           <SharedTooltipTrigger
             side="top"
-            label={gt`请 Agent 帮忙`}
+            label={coilAssistLabel}
             render={
               <Button
                 type="button"
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={gt`请 Agent 帮忙`}
+                aria-label={coilAssistLabel}
                 onClick={() => props.onDispatch?.(card.id)}
               />
             }
           >
             <BotIcon aria-hidden />
           </SharedTooltipTrigger>
+        ) : null}
+        {coilActive && !isEnded && cardStamps[card.id] === undefined ? (
+          <CoilCardStampPickerButton cardId={card.id} variant="ghost-muted" size="icon-xs" />
         ) : null}
       </div>
     );
@@ -693,6 +763,33 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
       </span>
     ) : null;
 
+  const boardReopenButton =
+    isEnded && status.canReopen && props.onReopen !== undefined ? (
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost-muted"
+        aria-label={gt`重开`}
+        onClick={() => props.onReopen?.(card.id)}
+      >
+        <RotateCcwIcon aria-hidden />
+      </Button>
+    ) : null;
+
+  const boardQuickActionsVisible =
+    !isEnded &&
+    (props.onSetPlannedDate !== undefined ||
+      (card.manualOnly !== true && status.canDispatch && props.onDispatch !== undefined) ||
+      (coilActive && cardStamps[card.id] === undefined));
+
+  const boardHoverPill =
+    variant === "board" && (boardQuickActionsVisible || boardReopenButton !== null) ? (
+      <div className="pointer-events-none absolute right-full top-1/2 me-1 flex -translate-y-1/2 items-center gap-0.5 rounded-md bg-card/95 px-1 py-0.5 opacity-0 shadow-xs ring-1 ring-border/60 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+        {boardQuickActionsVisible ? hoverQuickActions : null}
+        {boardReopenButton}
+      </div>
+    ) : null;
+
   const menu =
     variant === "overlay" ? null : (
       <Menu>
@@ -735,15 +832,14 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
               </MenuItemLabel>
             </MenuItem>
           ) : null}
+          {coilActive ? <CoilCardStampMenuSub cardId={card.id} /> : null}
           {!isEnded &&
           card.manualOnly !== true &&
           status.canDispatch &&
           props.onDispatch !== undefined ? (
             <MenuItem onClick={() => props.onDispatch?.(card.id)}>
               <BotIcon aria-hidden />
-              <MenuItemLabel>
-                <T>请 Agent 帮忙</T>
-              </MenuItemLabel>
+              <MenuItemLabel>{coilActive ? coilAssistLabel : <T>请 Agent 帮忙</T>}</MenuItemLabel>
             </MenuItem>
           ) : null}
           {threadBound && props.onOpenThread !== undefined ? (
@@ -858,6 +954,7 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
             {titleButton}
             {microBadges}
           </div>
+          {coilStatusNode}
           {summaryNode !== null ? <div className="mt-0.5">{summaryNode}</div> : null}
           {hintNode}
           {decisionTimeNode}
@@ -868,6 +965,14 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
           {todayBadge}
           {projectPill}
           {contextualCta}
+          {coilActive ? (
+            <CoilCardStampBadge
+              cardId={card.id}
+              isOverdue={plannedDate !== null && plannedDate < todayIso}
+              isEnded={isEnded}
+              size="list"
+            />
+          ) : null}
           {endedTag}
           {cancelReason.length > 0 ? (
             <span
@@ -901,29 +1006,40 @@ export function FatiaoCardPresentation(props: FatiaoCardPresentationProps) {
             {titleButton}
             {microBadges}
           </div>
+          {coilStatusNode}
           {summaryNode !== null ? <div className="mt-1">{summaryNode}</div> : null}
           {hintNode}
           {decisionTimeNode}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {projectPill}
-        {todayBadge}
-        {endedTag}
-        {cancelReason.length > 0 ? (
-          <span
-            className="max-w-28 truncate text-2xs text-muted-foreground"
-            dir={textDirection(cancelReason) ?? "auto"}
-          >
-            {cancelReason}
-          </span>
-        ) : null}
-        <span className="flex-1" />
-        {hoverQuickActions}
-        {contextualCta}
-        {reopenButton}
-        {props.dragHandle}
-        {menu}
+      <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {projectPill}
+          {todayBadge}
+          {variant === "board" && isEnded ? null : endedTag}
+          {cancelReason.length > 0 ? (
+            <span
+              className="min-w-0 truncate text-2xs text-muted-foreground"
+              dir={textDirection(cancelReason) ?? "auto"}
+            >
+              {cancelReason}
+            </span>
+          ) : null}
+          {contextualCta}
+        </div>
+        <div className="relative flex shrink-0 items-center gap-0.5">
+          {coilActive ? (
+            <CoilCardStampBadge
+              cardId={card.id}
+              isOverdue={plannedDate !== null && plannedDate < todayIso}
+              isEnded={isEnded}
+              size="board"
+            />
+          ) : null}
+          {props.dragHandle}
+          {menu}
+          {boardHoverPill}
+        </div>
       </div>
     </article>
   );
@@ -935,6 +1051,21 @@ export function FatiaoGraceRow(props: {
   readonly onUndo: (cardId: string) => void;
 }) {
   const { entry } = props;
+  const m = useMessages();
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilGraceLabel =
+    coilCompanion.isActive && entry.kind === "completed"
+      ? coilGraceUndoLabel(coilSettings, m)
+      : null;
+  const coilCelebrate =
+    coilGraceLabel !== null ? (
+      <CoilCompanionAvatar
+        character={coilCompanion.companionCharacter}
+        slot="celebrate"
+        size={22}
+      />
+    ) : null;
   const title = (
     <span
       className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground line-through"
@@ -950,7 +1081,7 @@ export function FatiaoGraceRow(props: {
       variant="ghost-muted"
       onClick={() => props.onUndo(entry.cardId)}
     >
-      {entry.kind === "completed" ? <T>已完成 · 撤销</T> : <T>已取消 · 撤销</T>}
+      {coilGraceLabel ?? (entry.kind === "completed" ? <T>已完成 · 撤销</T> : <T>已取消 · 撤销</T>)}
     </Button>
   );
   if (props.variant === "board") {
@@ -969,7 +1100,10 @@ export function FatiaoGraceRow(props: {
           </span>
           {title}
         </div>
-        <div className="flex justify-end">{undoButton}</div>
+        <div className="flex items-center justify-end gap-1.5">
+          {coilCelebrate}
+          {undoButton}
+        </div>
       </article>
     );
   }
@@ -986,6 +1120,7 @@ export function FatiaoGraceRow(props: {
         )}
       </span>
       {title}
+      {coilCelebrate}
       {undoButton}
     </article>
   );

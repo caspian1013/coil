@@ -571,14 +571,14 @@ describe("Fatiao group helpers", () => {
     expect(isFatiaoEndedGroup("cancelled")).toBe(true);
   });
 
-  it("maps groups to the three board columns", () => {
+  it("maps groups to the four board columns", () => {
     expect(boardColumnOfGroup("todo")).toBe("todo");
     expect(boardColumnOfGroup("in_progress")).toBe("in_progress");
     expect(boardColumnOfGroup("working")).toBe("in_progress");
     expect(boardColumnOfGroup("action")).toBe("mine");
     expect(boardColumnOfGroup("review")).toBe("mine");
     expect(boardColumnOfGroup("abnormal")).toBe("mine");
-    expect(boardColumnOfGroup("completed")).toBeNull();
+    expect(boardColumnOfGroup("completed")).toBe("done");
     expect(boardColumnOfGroup("cancelled")).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import type {
   FatiaoDecision,
   FatiaoIntent,
 } from "@t3tools/shared/fatiaoStorage";
-import { useGT, T, Var } from "gt-react";
+import { useGT, useMessages, T, Var } from "gt-react";
 import {
   BotIcon,
   CheckCircle2Icon,
@@ -38,6 +38,18 @@ import { findBoundAssistantText, findRunForAttempt } from "../dispatch";
 import { readFatiaoThreadProjection } from "../rpc";
 import { isFatiaoEndedGroup, type FatiaoCardStatus } from "../status";
 import { useFatiaoStore } from "../store";
+import {
+  coilAgentAssistCta,
+  coilIntentLabel,
+  coilManualOnlyNotice,
+  coilReviewAcceptBubble,
+  coilReviewReturnBubble,
+  resolveCoilCompanion,
+} from "../themes/copy";
+import { CoilAnimatedSticker } from "../themes/CoilAnimatedSticker";
+import { CoilCompanionAvatar } from "../themes/luluLumeiArt";
+import { useCoilThemeStore } from "../themes/themeStore";
+import { useLocalTodayIso } from "../useLocalToday";
 
 const PROJECTION_ENV_OFFLINE = "原线程所在机器未连接";
 
@@ -169,6 +181,13 @@ export interface FatiaoAgentPanelProps {
 
 export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
   const gt = useGT();
+  const m = useMessages();
+  const todayIso = useLocalTodayIso();
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const triggerCoilBubble = useCoilThemeStore((state) => state.triggerBubble);
+  const triggerCoilReaction = useCoilThemeStore((state) => state.triggerReactionBubble);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
   const { card, cardId, status, shell, onOpenDispatch, onOpenThread, onOpenDraft } = props;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const attemptsState = useFatiaoStore((state) => state.attempts[cardId]);
@@ -304,6 +323,8 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
         setFeedback(result.message ?? gt`操作失败`);
         return;
       }
+      useCoilThemeStore.getState().recordOrangeEarned(todayIso);
+      useCoilThemeStore.getState().triggerBubble("completed");
       setFeedback(gt`已完成`);
     });
   };
@@ -366,6 +387,18 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
         setPendingConfirmation(null);
         setCheckedAcceptance(false);
         clearAcceptanceScopeDraft(cardId);
+        useCoilThemeStore.getState().recordOrangeEarned(todayIso, 2);
+        if (coilActive) {
+          const text = coilReviewAcceptBubble(coilSettings, m);
+          if (text !== null) {
+            triggerCoilReaction({
+              text,
+              stickerId: coilSettings.roleId === "lumei" ? "tangerine-win" : "couple-lift",
+            });
+          }
+        } else {
+          triggerCoilBubble("completed");
+        }
         setFeedback(gt`已验收完成`);
         return;
       }
@@ -390,6 +423,17 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
       if (result.ok) {
         setPendingConfirmation(null);
         clearReturnNoteDraft(cardId);
+        if (coilActive) {
+          const text = coilReviewReturnBubble(coilSettings, m);
+          if (text !== null) {
+            triggerCoilReaction({
+              text,
+              stickerId: coilSettings.roleId === "lumei" ? "know-wrong" : "tears-eyes",
+            });
+          }
+        } else {
+          triggerCoilBubble("returned");
+        }
         setFeedback(gt`已发回原线程`);
         return;
       }
@@ -499,9 +543,23 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
 
       {card.manualOnly === true ? (
         <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-          <LockIcon aria-hidden className="size-3.5 shrink-0" />
+          {coilActive ? (
+            <CoilCompanionAvatar
+              character={coilCompanion.companionCharacter}
+              slot="secret"
+              size={28}
+              label={gt`戳一下搭档`}
+              onClick={() => triggerCoilBubble("poke")}
+            />
+          ) : (
+            <LockIcon aria-hidden className="size-3.5 shrink-0" />
+          )}
           <span className="min-w-0 flex-1">
-            <T>已设为「仅自己处理」，不会发送给 Agent</T>
+            {coilActive ? (
+              coilManualOnlyNotice(coilSettings, m)
+            ) : (
+              <T>已设为「仅自己处理」，不会发送给 Agent</T>
+            )}
           </span>
           {!isEnded ? (
             <Button
@@ -520,9 +578,25 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
       {showAssistBar ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/20 p-3">
           <div className="flex items-center gap-1.5">
-            <BotIcon aria-hidden className="size-3.5 text-primary" />
+            {coilActive ? (
+              <CoilCompanionAvatar
+                character={coilCompanion.companionCharacter}
+                slot="idle"
+                size={28}
+                label={gt`戳一下搭档`}
+                onClick={() => triggerCoilBubble("poke")}
+              />
+            ) : (
+              <BotIcon aria-hidden className="size-3.5 text-primary" />
+            )}
             <span className="text-xs font-medium text-foreground">
-              {hasHistory ? <T>请 Agent 再帮一次</T> : <T>请 Agent 帮忙</T>}
+              {coilActive ? (
+                coilAgentAssistCta(coilSettings, m)
+              ) : hasHistory ? (
+                <T>请 Agent 再帮一次</T>
+              ) : (
+                <T>请 Agent 帮忙</T>
+              )}
             </span>
           </div>
           <span className="flex-1" />
@@ -534,7 +608,7 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
             onClick={() => onOpenDispatch(card.id, { initialIntent: "research" })}
           >
             <SearchIcon aria-hidden />
-            <T>先调研</T>
+            {coilActive ? coilIntentLabel(coilSettings, "research", m) : <T>先调研</T>}
           </Button>
           <Button
             type="button"
@@ -544,7 +618,7 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
             onClick={() => onOpenDispatch(card.id, { initialIntent: "plan" })}
           >
             <FileTextIcon aria-hidden />
-            <T>出方案</T>
+            {coilActive ? coilIntentLabel(coilSettings, "plan", m) : <T>出方案</T>}
           </Button>
           <Button
             type="button"
@@ -554,7 +628,7 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
             onClick={() => onOpenDispatch(card.id, { initialIntent: "implement" })}
           >
             <PlayIcon aria-hidden />
-            <T>直接做</T>
+            {coilActive ? coilIntentLabel(coilSettings, "implement", m) : <T>直接做</T>}
           </Button>
         </div>
       ) : null}
@@ -854,6 +928,24 @@ export function FatiaoAgentPanel(props: FatiaoAgentPanelProps) {
 
           {status.group === "review" ? (
             <div className="flex flex-col gap-3">
+              {coilActive ? (
+                <div className="flex items-center gap-2.5 rounded-lg border border-border/60 bg-card px-2.5 py-2">
+                  <CoilAnimatedSticker
+                    stickerId={coilSettings.roleId === "lumei" ? "bouquet-grin" : "lumei-cheer"}
+                    size={48}
+                    burstKey={1}
+                    playOnHover
+                    rounded="xl"
+                  />
+                  <span className="min-w-0 text-xs font-medium text-foreground">
+                    {coilSettings.roleId === "lumei" ? (
+                      <T>作业交上来啦，快来看看合不合心意～</T>
+                    ) : (
+                      <T>快验收一下，夸夸有奖励哦～</T>
+                    )}
+                  </span>
+                </div>
+              ) : null}
               {status.hasLaterConversation ? (
                 <p className="rounded-lg bg-warning-surface px-2.5 py-2 text-2xs text-warning-foreground">
                   <T>原线程在本轮之后有新对话，验收或退回前需要再次确认。</T>

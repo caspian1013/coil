@@ -51,7 +51,7 @@ function makeCard(id: string, overrides: Partial<FatiaoCard> = {}): FatiaoCard {
     title: "确认接口字段",
     body: "旧响应缺少 resultUrl 时，界面隐藏链接。",
     sourceRefs: [],
-    project: { environmentId, projectId, projectTitle: "瓦力" },
+    project: { environmentId, projectId, projectTitle: "示例项目" },
     target: null,
     intent: null,
     progress: "todo",
@@ -97,7 +97,7 @@ function makeAttempt(card: FatiaoCard, overrides: Partial<FatiaoAttempt> = {}): 
     target: {
       environmentId,
       projectId,
-      projectTitle: "瓦力",
+      projectTitle: "示例项目",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",

@@ -16,7 +16,7 @@ export type FatiaoComputedGroup =
   | "completed"
   | "cancelled";
 
-export type FatiaoBoardColumn = "todo" | "in_progress" | "mine";
+export type FatiaoBoardColumn = "todo" | "in_progress" | "mine" | "done";
 
 export type FatiaoStatusHint =
   | "offline"
@@ -76,6 +76,7 @@ export function boardColumnOfGroup(group: FatiaoComputedGroup): FatiaoBoardColum
     case "abnormal":
       return "mine";
     case "completed":
+      return "done";
     case "cancelled":
       return null;
   }

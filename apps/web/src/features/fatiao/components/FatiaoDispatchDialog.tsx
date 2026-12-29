@@ -20,7 +20,7 @@ import type {
   FatiaoResolvedTarget,
   FatiaoWorkspacePlan,
 } from "@t3tools/shared/fatiaoStorage";
-import { useGT, T, Var } from "gt-react";
+import { useGT, useMessages, T, Var } from "gt-react";
 import { ChevronDownIcon, FileTextIcon, PlayIcon, SearchIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -70,6 +70,9 @@ import { vcsEnvironment } from "../../../state/vcs";
 import { textDirection } from "../../../textDirection";
 import { useWorktreeBaseBranch } from "../../../worktreeRepositoryChoiceStore";
 import { buildDefaultDispatchPrompt } from "../prompt";
+import { coilAgentAssistCta, resolveCoilCompanion } from "../themes/copy";
+import { CoilCompanionAvatar } from "../themes/luluLumeiArt";
+import { useCoilThemeStore } from "../themes/themeStore";
 import { fatiaoProjectColorClass } from "../projectOptions";
 import { useFatiaoStore, type FatiaoDispatchCardInput, type FatiaoDispatchResult } from "../store";
 
@@ -145,6 +148,10 @@ function FatiaoDispatchDialogContent(
   props: FatiaoDispatchDialogProps & { readonly card: FatiaoCard },
 ) {
   const gt = useGT();
+  const m = useMessages();
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
   const { cardId, onClose, onFinished, card } = props;
   const adoptedPlan = props.adoptedPlan ?? card.adoptedPlan ?? null;
   const dataConfig = useFatiaoStore((state) => state.config);
@@ -614,12 +621,23 @@ function FatiaoDispatchDialogContent(
         if (!open && !busy) onClose();
       }}
     >
-      <DialogPopup className="sm:w-[min(44rem,92vw)] sm:max-w-[44rem]">
+      <DialogPopup
+        className="sm:w-[min(44rem,92vw)] sm:max-w-[44rem]"
+        data-coil-theme={coilSettings.themeId}
+      >
         <DialogHeader>
           <DialogTitle>
             <span className="flex items-center gap-2">
-              <PlayIcon aria-hidden className="size-4 text-primary" />
-              <T>准备派发</T>
+              {coilActive ? (
+                <CoilCompanionAvatar
+                  character={coilCompanion.companionCharacter}
+                  slot="idle"
+                  size={28}
+                />
+              ) : (
+                <PlayIcon aria-hidden className="size-4 text-primary" />
+              )}
+              {coilActive ? coilAgentAssistCta(coilSettings, m) : <T>准备派发</T>}
             </span>
           </DialogTitle>
           <DialogDescription dir={textDirection(card.title) ?? "auto"}>

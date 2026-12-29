@@ -52,6 +52,7 @@ import { textDirection } from "../../../textDirection";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { isFatiaoEndedGroup, type FatiaoCardStatus } from "../status";
 import { useFatiaoStore, type FatiaoConflictState } from "../store";
+import { useCoilThemeStore } from "../themes/themeStore";
 import {
   FATIAO_UNASSIGNED_PROJECT_KEY,
   buildFatiaoProjectOptions,
@@ -59,6 +60,7 @@ import {
   fatiaoTargetKey,
 } from "../projectOptions";
 import { useLocalTodayIso } from "../useLocalToday";
+import { CoilCardStampPickerButton } from "./CoilCardStamp";
 import { FatiaoAgentPanel, type FatiaoDispatchOptions } from "./FatiaoAgentPanel";
 import { FatiaoStatusBadge, fatiaoProjectInfo } from "./FatiaoCardView";
 
@@ -199,6 +201,7 @@ function FatiaoDetailSheetContent(
   const card = props.record.card;
   const projects = useProjects();
   const todayIso = useLocalTodayIso();
+  const coilThemeId = useCoilThemeStore((state) => state.settings.themeId);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const config = useFatiaoStore((state) => state.config);
   const draft = useFatiaoStore((state) => state.drafts[cardId]);
@@ -326,6 +329,8 @@ function FatiaoDetailSheetContent(
         setFeedback(result.message);
         return;
       }
+      useCoilThemeStore.getState().recordOrangeEarned(todayIso);
+      useCoilThemeStore.getState().triggerBubble("completed");
       setFeedback(gt`已完成`);
     });
   };
@@ -355,6 +360,9 @@ function FatiaoDetailSheetContent(
       if (!result.ok) {
         setFeedback(result.message ?? gt`重开失败`);
         return;
+      }
+      if (card.decision?.kind === "completed" || card.decision?.kind === "accepted") {
+        useCoilThemeStore.getState().undoOrangeEarned(todayIso);
       }
       setFeedback(gt`已重开`);
     });
@@ -415,6 +423,7 @@ function FatiaoDetailSheetContent(
       <SheetPopup
         side="right"
         showCloseButton={false}
+        data-coil-theme={coilThemeId}
         className="w-[min(46vw,38rem)] max-w-[38rem] max-[660px]:h-dvh max-[660px]:w-full max-[660px]:max-w-none"
       >
         <div className="flex min-h-0 flex-1 flex-col">
@@ -869,6 +878,9 @@ function FatiaoDetailSheetContent(
                       <T>仅自己处理</T>
                     </Button>
                   </>
+                ) : null}
+                {coilThemeId === "lulu-lumei" ? (
+                  <CoilCardStampPickerButton cardId={cardId} />
                 ) : null}
               </section>
 

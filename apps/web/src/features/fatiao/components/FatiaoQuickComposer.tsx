@@ -1,5 +1,5 @@
-import type { RefObject } from "react";
-import { useGT, T } from "gt-react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { useGT, useMessages, T } from "gt-react";
 import { CheckIcon, ChevronDownIcon, PlusIcon, SunIcon } from "lucide-react";
 
 import { Button } from "../../../components/ui/button";
@@ -14,6 +14,10 @@ import {
 } from "../../../components/ui/menu";
 import { textDirection } from "../../../textDirection";
 import type { FatiaoProjectOption } from "../projectOptions";
+import { coilQuickPlaceholder, resolveCoilCompanion } from "../themes/copy";
+import { CoilCompanionAvatar } from "../themes/luluLumeiArt";
+import { useCoilThemeStore } from "../themes/themeStore";
+import type { CoilStickerSlot } from "../themes/types";
 
 export interface FatiaoQuickComposerProps {
   readonly text: string;
@@ -35,6 +39,37 @@ export interface FatiaoQuickComposerProps {
 
 export function FatiaoQuickComposer(props: FatiaoQuickComposerProps) {
   const gt = useGT();
+  const m = useMessages();
+  const coilSettings = useCoilThemeStore((state) => state.settings);
+  const triggerBubble = useCoilThemeStore((state) => state.triggerBubble);
+  const coilCompanion = resolveCoilCompanion(coilSettings);
+  const coilActive = coilCompanion.isActive;
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [notedPulse, setNotedPulse] = useState(false);
+  const notedTimerRef = useRef<number | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the brief "noted" avatar pulse when the composer unmounts
+  useEffect(() => {
+    return () => {
+      if (notedTimerRef.current !== null) window.clearTimeout(notedTimerRef.current);
+    };
+  }, []);
+
+  const pulseNoted = () => {
+    setNotedPulse(true);
+    if (notedTimerRef.current !== null) window.clearTimeout(notedTimerRef.current);
+    notedTimerRef.current = window.setTimeout(() => {
+      notedTimerRef.current = null;
+      setNotedPulse(false);
+    }, 1_100);
+  };
+
+  const avatarSlot: CoilStickerSlot = notedPulse
+    ? "noted"
+    : composerFocused || props.text.trim().length > 0
+      ? "listen"
+      : "idle";
+  const placeholder = coilActive ? coilQuickPlaceholder(coilSettings, m) : gt`随手记一件事…`;
   const selectedProject =
     props.projectOptions.find((option) => option.key === props.projectValue) ??
     props.projectOptions[0];
@@ -49,6 +84,7 @@ export function FatiaoQuickComposer(props: FatiaoQuickComposerProps) {
         onSubmit={(event) => {
           event.preventDefault();
           props.onSubmit({ text: props.text });
+          if (coilActive && props.text.trim().length > 0) pulseNoted();
         }}
       >
         <PlusIcon aria-hidden className="size-4 shrink-0 text-primary" />
@@ -56,14 +92,17 @@ export function FatiaoQuickComposer(props: FatiaoQuickComposerProps) {
           ref={props.inputRef}
           value={props.text}
           maxLength={180}
-          placeholder={gt`随手记一件事…`}
-          aria-label={gt`随手记一件事`}
+          placeholder={placeholder}
+          aria-label={coilActive ? placeholder : gt`随手记一件事`}
           autoComplete="off"
           dir="auto"
           className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          onFocus={() => setComposerFocused(true)}
+          onBlur={() => setComposerFocused(false)}
           onChange={(event) => {
             props.onTextChange(event.target.value);
             props.onSplitLinesChange(null);
+            if (notedPulse) setNotedPulse(false);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) {
@@ -88,6 +127,16 @@ export function FatiaoQuickComposer(props: FatiaoQuickComposerProps) {
         <span className="pointer-fine:flex hidden items-center">
           <Kbd>/</Kbd>
         </span>
+        {coilActive ? (
+          <CoilCompanionAvatar
+            character={coilCompanion.companionCharacter}
+            slot={avatarSlot}
+            size={36}
+            label={gt`戳一下搭档`}
+            onClick={() => triggerBubble("poke")}
+            className="-me-0.5"
+          />
+        ) : null}
         <Button
           type="submit"
           size="sm"

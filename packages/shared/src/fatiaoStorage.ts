@@ -386,10 +386,6 @@ export interface FatiaoAttemptWriteResult {
   readonly message?: string | undefined;
 }
 
-export interface FatiaoWriteFileStoreOptions {
-  readonly allowMissing?: boolean;
-}
-
 export function fatiaoMonthKey(createdAt: string): string {
   // oxlint-disable-next-line effecttsgo/global-date -- month folders follow calendar time, not Effect time
   const date = new Date(createdAt);
@@ -424,12 +420,6 @@ export function fatiaoCardIdFromFileName(fileName: string): string | null {
     return null;
   }
   const id = fileName.slice(0, -FATIAO_CARD_SUFFIX.length);
-  return SAFE_FILE_ID.test(id) ? id : null;
-}
-
-export function fatiaoAttemptsCardIdFromDirectoryName(name: string): string | null {
-  if (!name.endsWith(FATIAO_ATTEMPTS_DIR_SUFFIX)) return null;
-  const id = name.slice(0, -FATIAO_ATTEMPTS_DIR_SUFFIX.length);
   return SAFE_FILE_ID.test(id) ? id : null;
 }
 

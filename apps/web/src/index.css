@@ -1483,6 +1483,159 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Coil companion theme: warm caramel and tangerine accents scoped to Coil surfaces only. */
+[data-coil-theme="lulu-lumei"] {
+  @variant light {
+    --primary: oklch(0.6 0.17 52);
+    --primary-foreground: var(--color-white);
+    --ring: var(--primary);
+    --background: color-mix(in srgb, oklch(0.98 0.015 75) 65%, var(--color-zinc-25));
+    --card: color-mix(in srgb, oklch(0.985 0.02 75) 60%, var(--color-white));
+    --popover: color-mix(in srgb, oklch(0.985 0.02 75) 60%, var(--color-white));
+    --accent: color-mix(in srgb, oklch(0.8 0.1 65) 22%, var(--color-zinc-100));
+    --accent-foreground: var(--color-zinc-900);
+    --sidebar: color-mix(in srgb, oklch(0.97 0.02 75) 55%, var(--color-zinc-50));
+  }
+
+  @variant dark {
+    --primary: oklch(0.74 0.15 62);
+    --primary-foreground: oklch(0.22 0.04 50);
+    --ring: var(--primary);
+    --background: #070504;
+    --card: color-mix(in srgb, oklch(0.22 0.03 58) 30%, #0a0807);
+    --popover: color-mix(in srgb, oklch(0.22 0.03 58) 30%, #0a0807);
+    --accent: color-mix(in srgb, oklch(0.72 0.12 60) 12%, transparent);
+    --accent-foreground: var(--color-neutral-100);
+    --sidebar: #0a0807;
+  }
+}
+
+/* Coil stage atmosphere skins stay scoped to lulu-lumei so minimal remains untouched. */
+[data-coil-theme="lulu-lumei"][data-coil-skin="sakura"] {
+  @variant light {
+    --primary: oklch(0.53 0.17 12);
+    --primary-foreground: var(--color-white);
+    --ring: var(--primary);
+    --background: color-mix(in srgb, oklch(0.98 0.014 20) 68%, var(--color-zinc-25));
+    --card: color-mix(in srgb, oklch(0.988 0.018 20) 62%, var(--color-white));
+    --popover: color-mix(in srgb, oklch(0.988 0.018 20) 62%, var(--color-white));
+    --accent: color-mix(in srgb, oklch(0.85 0.08 18) 24%, var(--color-zinc-100));
+    --accent-foreground: var(--color-zinc-900);
+    --sidebar: color-mix(in srgb, oklch(0.97 0.016 20) 58%, var(--color-zinc-50));
+  }
+
+  @variant dark {
+    --primary: oklch(0.76 0.14 14);
+    --primary-foreground: oklch(0.23 0.04 13);
+    --ring: var(--primary);
+    --background: #090506;
+    --card: color-mix(in srgb, oklch(0.24 0.03 14) 32%, #0c0708);
+    --popover: color-mix(in srgb, oklch(0.24 0.03 14) 32%, #0c0708);
+    --accent: color-mix(in srgb, oklch(0.72 0.12 16) 14%, transparent);
+    --accent-foreground: var(--color-neutral-100);
+    --sidebar: #0c0708;
+  }
+}
+
+[data-coil-theme="lulu-lumei"][data-coil-skin="pool"] {
+  @variant light {
+    --primary: oklch(0.52 0.13 226);
+    --primary-foreground: var(--color-white);
+    --ring: var(--primary);
+    --background: color-mix(in srgb, oklch(0.975 0.018 220) 66%, var(--color-zinc-25));
+    --card: color-mix(in srgb, oklch(0.988 0.015 215) 60%, var(--color-white));
+    --popover: color-mix(in srgb, oklch(0.988 0.015 215) 60%, var(--color-white));
+    --accent: color-mix(in srgb, oklch(0.84 0.08 215) 24%, var(--color-zinc-100));
+    --accent-foreground: var(--color-zinc-900);
+    --sidebar: color-mix(in srgb, oklch(0.97 0.016 220) 56%, var(--color-zinc-50));
+  }
+
+  @variant dark {
+    --primary: oklch(0.75 0.12 218);
+    --primary-foreground: oklch(0.2 0.035 228);
+    --ring: var(--primary);
+    --background: #04070a;
+    --card: color-mix(in srgb, oklch(0.22 0.03 226) 32%, #080b0e);
+    --popover: color-mix(in srgb, oklch(0.22 0.03 226) 32%, #080b0e);
+    --accent: color-mix(in srgb, oklch(0.72 0.11 218) 14%, transparent);
+    --accent-foreground: var(--color-neutral-100);
+    --sidebar: #080b0e;
+  }
+}
+
+[data-coil-theme="lulu-lumei"][data-coil-skin="midnight"] {
+  @variant light {
+    --primary: oklch(0.5 0.12 68);
+    --primary-foreground: var(--color-white);
+    --ring: var(--primary);
+    --background: color-mix(in srgb, oklch(0.955 0.022 80) 62%, var(--color-zinc-25));
+    --card: color-mix(in srgb, oklch(0.975 0.026 80) 55%, var(--color-white));
+    --popover: color-mix(in srgb, oklch(0.975 0.026 80) 55%, var(--color-white));
+    --accent: color-mix(in srgb, oklch(0.78 0.1 74) 25%, var(--color-zinc-100));
+    --accent-foreground: var(--color-zinc-900);
+    --sidebar: color-mix(in srgb, oklch(0.945 0.022 80) 55%, var(--color-zinc-50));
+  }
+
+  @variant dark {
+    --primary: oklch(0.79 0.13 78);
+    --primary-foreground: oklch(0.24 0.045 66);
+    --ring: var(--primary);
+    --background: #050403;
+    --card: color-mix(in srgb, oklch(0.25 0.035 66) 38%, #0e0a06);
+    --popover: color-mix(in srgb, oklch(0.25 0.035 66) 38%, #0e0a06);
+    --accent: color-mix(in srgb, oklch(0.74 0.11 70) 15%, transparent);
+    --accent-foreground: var(--color-neutral-100);
+    --sidebar: #0e0a06;
+  }
+}
+
+.coil-bubble {
+  animation: coil-bubble-life 2.8s ease both;
+}
+
+.coil-bubble[data-coil-bubble-reaction="true"] {
+  animation-duration: 3.2s;
+}
+
+.coil-bubble .coil-bubble-sticker {
+  animation: coil-sticker-pop 0.28s ease both;
+}
+
+@keyframes coil-sticker-pop {
+  0% {
+    transform: scale(0.86) rotate(-4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes coil-bubble-life {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  8% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  86% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.99);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coil-bubble,
+  .coil-bubble .coil-bubble-sticker {
+    animation: none;
+  }
+}
+
 /* Modified files get a muted blue so added and deleted files lead. Built from the info token,
    which themes do not override, so it stays blue in every theme. */
 :root {

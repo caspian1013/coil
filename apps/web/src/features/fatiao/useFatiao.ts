@@ -24,6 +24,7 @@ import {
   type FatiaoComputedGroup,
 } from "./status";
 import { useFatiaoStore } from "./store";
+import { useCoilThemeStore } from "./themes/themeStore";
 
 const fatiaoReturns = createInboxReturnTracker();
 
@@ -193,6 +194,10 @@ export function FatiaoBridge() {
     );
   });
   const lastLoadKeyRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the user's custom Coil theme stickers from IndexedDB once when the bridge mounts
+  useEffect(() => {
+    void useCoilThemeStore.getState().loadCustomStickers();
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scopes local storage to the primary/local environment once it is known
   useEffect(() => {
     if (localEnvironmentId === null) return;

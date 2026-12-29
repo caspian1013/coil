@@ -87,7 +87,7 @@ import {
   type FatiaoCrossTabSync,
 } from "./idbStore";
 import { migrateFatiaoStore, type FatiaoMigrationResult } from "./migrate";
-import { rebalanceRanks } from "./ranks";
+import { FATIAO_RANK_STEP, rebalanceRanks } from "./ranks";
 import {
   activeRuns,
   classifyDispatchFailure,
@@ -455,6 +455,8 @@ export interface FatiaoStoreState {
   ) => Promise<{ readonly ok: boolean; readonly message?: string | undefined }>;
   readonly reopenCard: (
     cardId: string,
+    progress?: FatiaoProgress,
+    rank?: number,
   ) => Promise<{ readonly ok: boolean; readonly message?: string | undefined }>;
   readonly completeCardManually: (cardId: string, note?: string) => Promise<FatiaoUndoableResult>;
   readonly cancelCard: (cardId: string, reason?: string) => Promise<FatiaoUndoableResult>;
@@ -2516,14 +2518,36 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       return { ok: false, message: handleSaveFailure(cardId, nextCard, save) };
     },
 
-    reopenCard: async (cardId) => {
+    reopenCard: async (cardId, progress = "todo", rank) => {
       const state = get();
       const context = getReadyContextFromState(state);
       if (context === null) return { ok: false, message: storeNotReadyMessage(state) };
       const record = state.cards[cardId];
       if (record === undefined) return { ok: false, message: CARD_MISSING_MESSAGE };
+      if (rank !== undefined && !Number.isFinite(rank)) {
+        return { ok: false, message: CARD_CANNOT_MOVE };
+      }
       const card = record.card;
       if (card.decision === null) return { ok: true };
+      const targetProgress: FatiaoProgress = progress === "in_progress" ? "in_progress" : "todo";
+      const existingRanks =
+        rank === undefined
+          ? Object.values(state.cards)
+              .map((candidate) => candidate.card)
+              .filter(
+                (candidate) =>
+                  candidate.id !== cardId &&
+                  candidate.deletedAt === null &&
+                  candidate.decision === null &&
+                  (candidate.progress ?? "todo") === targetProgress,
+              )
+              .map((candidate) => candidate.rank)
+          : [];
+      const nextRank =
+        rank ??
+        (existingRanks.length === 0
+          ? FATIAO_RANK_STEP
+          : Math.max(...existingRanks) + FATIAO_RANK_STEP);
       const now = new Date().toISOString();
       const reopened: FatiaoDecision = {
         kind: "reopened",
@@ -2536,7 +2560,8 @@ export const useFatiaoStore = create<FatiaoStoreState>((set, get) => {
       const nextCard: FatiaoCard = {
         ...card,
         decision: null,
-        progress: "todo",
+        progress: targetProgress,
+        rank: nextRank,
         decisions: [...card.decisions, reopened],
         lane: "ready",
         activeAttempt: null,
