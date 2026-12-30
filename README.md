@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/caspian1013/coil/releases/latest"><strong>⚡ 10 秒免编译下载</strong></a> ·
   <a href="#lulu-lumei"><strong>🍊 噜噜与噜妹主题</strong></a> ·
   <a href="#kanban-workflow"><strong>4 列看板与工作流</strong></a> ·
   <a href="#preview"><strong>界面预览</strong></a> ·
@@ -166,21 +167,31 @@
 
 ## 🚀 快速开始（含开启「噜噜与噜妹」主题 3 步指引）
 
-默认启动是安静的 `Coil Minimal`。按下面步骤安装、构建并加载自定义前端，再花 30 秒把水豚搭档叫出来。
+默认启动是安静的 `Coil Minimal`。推荐直接下载发布包，10 秒免编译加载自定义前端；需要开发或自行构建时再走源码方式。进入 Coil 后，再花 30 秒把水豚搭档叫出来。
 
-### 环境要求
+### ⚡ 方式一：10 秒免编译体验（推荐，无需 Node / 编译）
+
+1. 前往 [GitHub Releases](https://github.com/caspian1013/coil/releases/latest) 下载 **`coil-web-dist.zip`** 并解压（得到 `coil-web-dist` 文件夹，内含 `index.html` 与 `assets/`）。
+2. 打开已安装的 T3 Code 桌面端，在系统菜单栏点击 **查看 → 使用自定义前端…**（英文为 **View → Use Custom Frontend…**）。
+3. 选择刚才解压出的 `coil-web-dist` 目录并点击 **信任并使用**，窗口自动重载后点击左侧栏 **Coil** 即可使用！
+
+> 如需切回原版界面，点击菜单栏 **查看 → 恢复内置前端（Restore Bundled Frontend）** 即可，不会影响已有会话和服务端。更多细节见 [自定义前端指南](./docs/user/custom-frontends.md)。
+
+### 🛠️ 方式二：从源码开发或自行构建
+
+#### 环境要求
 
 - Node.js `26.15.1`
 - pnpm `12.26.0`
 - Vite+：仓库内已附带 `./node_modules/.bin/vp`（若 `vp` 不在 PATH，直接使用该路径即可）
 
-### 1. 安装依赖
+#### 1. 安装依赖
 
 ```bash
 vp i
 ```
 
-### 2. 开发模式预览
+#### 2. 开发模式预览
 
 ```bash
 vp run dev:web
@@ -188,10 +199,10 @@ vp run dev:web
 
 启动后终端会输出本地 URL（如 `http://localhost:5173`），可直接在浏览器打开，或在桌面端加载实时热更新。
 
-### 3. 构建并在桌面端试用（Custom Frontend）
+#### 3. 构建并在桌面端试用（Custom Frontend）
 
 ```bash
-cd apps/web && ../../node_modules/.bin/vp build
+cd apps/web && T3CODE_WEB_SOURCEMAP=0 ../../node_modules/.bin/vp build
 ```
 
 构建完成后会在 `apps/web/dist` 生成静态前端。打开桌面端：
@@ -199,8 +210,6 @@ cd apps/web && ../../node_modules/.bin/vp build
 1. 在系统菜单栏点击 **查看 → 使用自定义前端…**（英文菜单为 **View → Use Custom Frontend…**）。
 2. 选择或粘贴绝对路径：`<你的仓库路径>/apps/web/dist`。
 3. 点击 **信任并使用**，窗口会自动重载；随后在左侧栏点击 **Coil**（或按 `⌘⇧J` 随手记一条）即可使用。
-
-> 如需切回原版界面，点击菜单栏 **查看 → 恢复内置前端（Restore Bundled Frontend）** 即可，不会影响已有会话和服务端。更多细节见 [自定义前端指南](./docs/user/custom-frontends.md)。
 
 ### ✨ 开启「噜噜与噜妹」主题（3 步）
 
